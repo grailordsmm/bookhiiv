@@ -1,0 +1,624 @@
+"""End-to-end local service checks using a private, disposable Redis process."""
+
+import json
+import os
+import shutil
+import socket
+import subprocess
+import sys
+import time
+from io import BytesIO
+
+import pytest
+from docx import Document
+from fastapi.testclient import TestClient
+from PIL import Image
+from redis import Redis
+from redis.exceptions import RedisError
+from rq import SimpleWorker
+from rq.serializers import JSONSerializer
+
+from backend.api import main
+from backend.jobs.store import Store, digest
+from backend.workers.runner import execute
+
+ORIGIN = "https://localhost:8000"
+META = {"title": "Tide", "author": "Lee", "language": "en"}
+
+
+@pytest.fixture(scope="module")
+def server(tmp_path_factory):
+    exe = os.getenv("BOOKHIIV_TEST_REDIS") or shutil.which("redis-server")
+    if not exe:
+        pytest.skip("Set BOOKHIIV_TEST_REDIS to the Redis server executable")
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        port = sock.getsockname()[1]
+    temp = tmp_path_factory.mktemp("redis")
+    url = f"redis://127.0.0.1:{port}/0"
+    proc = subprocess.Popen(
+        [
+            exe,
+            "--bind",
+            "127.0.0.1",
+            "--port",
+            str(port),
+            "--save",
+            "",
+            "--appendonly",
+            "no",
+        ],
+        cwd=temp,
+        stdout=subprocess.DEVNULL,
+    )
+    try:
+        for _ in range(50):
+            if proc.poll() is not None:
+                pytest.fail("Redis startup failed")
+            try:
+                Redis.from_url(url).ping()
+                break
+            except RedisError:
+                time.sleep(0.1)
+        yield url
+    finally:
+        proc.terminate()
+        proc.wait(timeout=5)
+
+
+@pytest.fixture
+def client(tmp_path, server, monkeypatch):
+    monkeypatch.setenv("BOOKHIIV_REDIS", server)
+    monkeypatch.setenv("BOOKHIIV_STORAGE", str(tmp_path / "jobs"))
+    monkeypatch.setenv("BOOKHIIV_LOCAL_TOKEN", "local-test")
+    monkeypatch.setenv("BOOKHIIV_ORIGIN", ORIGIN)
+    monkeypatch.setattr(main, "store", Store())
+
+    with TestClient(main.app, base_url=ORIGIN) as c:
+        c.headers.update(
+            {
+                "Origin": ORIGIN,
+                "X-CSRF-Token": c.get("/api/capabilities").json()["csrfToken"],
+            }
+        )
+        yield c
+
+
+def manuscript():
+    doc = Document()
+    doc.add_heading("Chapter 1", level=1)
+    doc.add_paragraph("The tide turned.")
+    buf = BytesIO()
+    doc.save(buf)
+    return buf.getvalue()
+
+
+def upload(c, raw=None, fmt="docx"):
+    r = c.post(
+        "/api/upload",
+        data={"turnstileToken": "local-test", "allowExternalAi": "false"},
+        files={"file": ("private." + fmt, raw or manuscript(), main.MIMES[fmt])},
+    )
+    assert r.status_code == 201, r.text
+    return r.json()["id"]
+
+
+def post(c, url, data, idem="first", status=202):
+    r = c.post("/api/" + url, json=data, headers={"Idempotency-Key": idem})
+    assert r.status_code == status, r.text
+    return r.json()
+
+
+def run(heavy=False):
+    store = main.store
+    worker = SimpleWorker(
+        [store.queue(heavy)], connection=store.db, serializer=JSONSerializer
+    )
+    assert worker.work(burst=True, logging_level="ERROR")
+
+
+def config(key, rev=0):
+    return {
+        "id": key,
+        "revision": rev,
+        "mode": "apply_template",
+        "template": "classic",
+        "metadata": META,
+        "outputs": ["epub"],
+    }
+
+
+def state(c, key):
+    return c.get("/api/jobs/" + key).json()
+
+
+@pytest.mark.skipif(not os.getenv("EPUBCHECK_JAR"), reason="EPUBCheck required")
+def test_journey(client):
+    c = client
+    key = upload(c)
+    job = "jobs/" + key
+    start = {"id": key, "revision": 0}
+    first = post(c, "analyze", start)
+    assert first == post(c, "analyze", start)
+    post(c, "analyze", dict(start, revision=1), status=409)
+    assert main.store.queue(False).count == 1
+    run()
+    assert state(c, key)["state"] == "awaiting_configuration", state(c, key)
+    info = c.get("/api/analysis/" + key).json()
+    assert info["counts"]["blocks"] == 2
+    cfg = config(key)
+    post(c, "convert", dict(cfg, outputs=["kfx"]), "bad", 422)
+    buf = BytesIO()
+    Image.new("RGB", (120, 160), "red").save(buf, "PNG")
+    r = c.post(
+        "/api/cover/" + key,
+        files={"file": ("image.png", buf.getvalue(), "image/png")},
+        data={"revision": 0},
+    )
+    assert r.status_code == 201, r.text
+    cfg.update(coverId=r.json()["coverId"])
+    post(c, "convert", cfg, "build")
+    run()
+    ready = state(c, key)
+    assert ready["state"] == "ready", ready
+    assert ready["revision"] == 1 and ready["expiresAt"] == first["expiresAt"]
+    preview = c.get("/api/preview/" + key)
+    assert (
+        "The tide turned." in preview.text
+        and "sandbox" in preview.headers["content-security-policy"]
+    )
+    events = c.get("/api/" + job + "/events", headers={"Last-Event-ID": "2"})
+    snapshots = [
+        json.loads(line[6:])
+        for line in events.text.splitlines()
+        if line.startswith("data: ")
+    ]
+    assert [s["sequence"] for s in snapshots] == list(range(3, ready["sequence"] + 1))
+    assert [s["state"] for s in snapshots] == [
+        "extracting",
+        "analyzing",
+        "awaiting_configuration",
+        "formatting",
+        "generating",
+        "validating_epub",
+        "quality_checking",
+        "ready",
+    ]
+
+    def download(kind):
+        ticket = post(c, job + "/ticket", {"revision": 1, "kind": kind}, status=200)
+        headers = {"Authorization": "Bearer " + ticket["token"]}
+        url = "/api/download/" + key + "?kind=" + kind
+        assert c.get(url).status_code == 404
+        res = c.get(url, headers=headers)
+        assert res.status_code == 200 and "no-store" in res.headers["cache-control"]
+        return res.content, headers
+
+    data, auth = download("epub")
+    report, _ = download("report")
+    assert json.loads(report)["sha256"] == digest(data)
+    url = "/api/download/" + key + "?kind=epub"
+    with TestClient(main.app, base_url=ORIGIN) as other:
+        assert other.get(url, headers=auth).status_code == 404
+        assert other.get("/api/jobs/" + key).status_code == 404
+    baseline = main.store.load(key)["baseline"]
+    post(c, "convert", cfg, "stale", 409)
+    post(c, "convert", dict(cfg, revision=1, template="modern"), "adjust")
+    assert c.get(url, headers=auth).status_code == 404
+    assert c.get("/api/preview/" + key).status_code == 409
+    run()
+    assert state(c, key)["state"] == "ready" and state(c, key)["revision"] == 2
+    assert main.store.load(key)["baseline"] == baseline
+    assert c.get(url, headers=auth).status_code == 404
+    for _ in range(2):
+        assert c.delete("/api/session/" + key).status_code == 204
+    assert not (main.store.root / key).exists()
+    assert c.get("/api/jobs/" + key).status_code == 410
+
+
+def test_admission_and_cancelled_retry(client):
+    c = client
+    assert (
+        c.post("/api/upload", headers={"Origin": "https://other.example"}).status_code
+        == 403
+    )
+    assert (
+        c.post(
+            "/api/upload",
+            files={"file": ("book.pdf", b"abc", "application/pdf")},
+            data={"turnstileToken": "local-test", "allowExternalAi": "false"},
+        ).status_code
+        == 415
+    )
+    key = upload(c)
+    data = {"id": key, "revision": 0}
+    assert c.post("/api/analyze", json=data).status_code == 422
+    start = post(c, "analyze", data)
+    previous = main.store.load(key)
+    route = f"jobs/{key}/"
+    post(c, route + "cancel", {"revision": 0})
+    assert main.store.queue(False).count == 0
+    assert state(c, key)["state"] == "cancelled"
+    res = post(c, route + "retry", {"revision": 0}, "retry")
+    assert res["revision"] == 1 and res["expiresAt"] == start["expiresAt"]
+    execute(key, 0, previous["task"])
+    assert res == state(c, key)
+    run()
+    assert state(c, key)["state"] == "awaiting_configuration"
+
+
+def test_recovery_and_orphan_cleanup(client):
+    c = client
+    key = upload(c)
+    post(c, "analyze", {"id": key, "revision": 0})
+    s = main.store
+    j = s.load(key)
+    s.queue(False).remove(j["task"])
+    j["queued"] = time.time() - 90
+    s.save(j)
+    Store().sweep()
+    assert s.queue(False).count == 1 and s.load(key)["task"] != j["task"]
+    run()
+    assert state(c, key)["state"] == "awaiting_configuration"
+    s.db.delete("bh:job:" + key)
+    Store().sweep()
+    assert not (s.root / key).exists()
+
+
+@pytest.mark.parametrize("reason", ["cancel", "restart", "expiry"])
+@pytest.mark.skipif(not os.getenv("EPUBCHECK_JAR"), reason="EPUBCheck required")
+def test_active_interruption(client, reason):
+    import psutil
+
+    c = client
+    key = upload(c)
+    post(c, "analyze", {"id": key, "revision": 0})
+    run()
+    post(c, "convert", config(key), "build")
+    s = main.store
+    worker = subprocess.Popen(
+        [sys.executable, "-m", "backend.workers.runner", "standard"],
+        stdout=subprocess.DEVNULL,
+    )
+    try:
+        for _ in range(200):
+            job = s.load(key)
+            if job["state"] == "validating_epub" and job.get("process"):
+                break
+            time.sleep(0.05)
+        assert job["state"] == "validating_epub", job["state"]
+        proc = psutil.Process(job["process"][0])
+        assert proc.is_running()
+        if reason == "cancel":
+            post(c, f"jobs/{key}/cancel", {"revision": 1})
+            assert state(c, key)["state"] == "cancelled"
+        else:
+            worker.kill()
+            worker.wait(timeout=5)
+            job = s.load(key)
+            if reason == "restart":
+                job["heartbeat"] = time.time() - 60
+            else:
+                job["deadline"] = time.time() - 1
+            s.db.set("bh:job:" + key, json.dumps(job))
+            Store().sweep()
+            if reason == "expiry":
+                assert c.get("/api/jobs/" + key).status_code == 410
+                assert not (s.root / key).exists()
+            else:
+                assert state(c, key)["error"]["code"] == "worker_lost"
+        assert not proc.is_running()
+        assert not (s.root / key / job["lease"]).exists()
+        execute(key, 1, job["task"])
+        assert not s.load(key)["artifacts"]
+    finally:
+        if worker.poll() is None:
+            worker.terminate()
+            worker.wait(timeout=5)
+    if reason == "restart":
+        post(c, f"jobs/{key}/retry", {"revision": 1}, "recovered")
+        run()
+        assert state(c, key)["state"] == "ready" and state(c, key)["revision"] == 2
+
+
+@pytest.mark.skipif(not os.getenv("EPUBCHECK_JAR"), reason="EPUBCheck required")
+@pytest.mark.parametrize("fmt", ["pdf", "idml", "doc", "epub"])
+def test_routes(client, fmt, tmp_path):
+    from pathlib import Path
+    from zipfile import ZipFile
+
+    from backend.epub import build
+    from examples.idml_sample import sample, write
+    from examples.pdf_samples import generate
+    from examples.qualify_kfx import prose
+
+    if fmt == "pdf":
+        generate(tmp_path)
+        raw = (tmp_path / "illustrated.pdf").read_bytes()
+    if fmt == "idml":
+        write(tmp_path / "book.idml", sample())
+        raw = (tmp_path / "book.idml").read_bytes()
+    if fmt == "doc":
+        if not Path(".tools/poi").exists():
+            pytest.skip("POI required")
+        raw = Path("tests/fixtures/styled.doc").read_bytes()
+    if fmt == "epub":
+        build(prose(tmp_path / "book.docx"), "classic", tmp_path / "book.epub")
+        buf = BytesIO()
+        with ZipFile(tmp_path / "book.epub") as src, ZipFile(buf, "w") as out:
+            for name in src.namelist():
+                if name != "mimetype":
+                    out.writestr(name, src.read(name))
+        raw = buf.getvalue()
+    key = upload(client, raw, fmt)
+    post(client, "analyze", {"id": key, "revision": 0})
+    run(fmt == "pdf")
+    assert state(client, key)["state"] == "awaiting_configuration", state(client, key)
+    info = client.get("/api/analysis/" + key).json()
+    cfg = config(key)
+    if fmt == "pdf":
+        cfg.update(mode="preserve_layout", template=None)
+    if fmt == "epub":
+        cfg.update(
+            mode="preserve_formatting", template=None, toc="preserve", metadata=None
+        )
+    if info["reviewItems"]:
+        post(client, "convert", cfg, "missing", 422)
+        cfg["decisions"] = [{"issueId": "source", "optionId": "acknowledge"}]
+    post(client, "convert", cfg, "build")
+    run(fmt == "pdf")
+    assert state(client, key)["state"] == "ready", state(client, key)
+    if fmt == "epub":
+        assert "repairing" in [s["state"] for s in main.store.load(key)["events"]]
+    assert client.get("/api/preview/" + key).status_code == 200
+
+
+def test_invalid_archive_and_expired_access(client):
+    key = upload(client, b"PK\x03\x04bad")
+    post(client, "analyze", {"id": key, "revision": 0})
+    run()
+    j = state(client, key)
+    assert j["state"] == "failed" and not j["error"]["retryable"]
+    assert not (main.store.root / key / "source.docx").exists()
+    post(client, f"jobs/{key}/retry", {"revision": 0}, "retry", 409)
+    s = main.store
+    record = s.load(key)
+    record["deadline"] = time.time() - 1
+    s.db.set("bh:job:" + key, json.dumps(record))
+    assert client.get("/api/jobs/" + key).status_code == 410
+    s.sweep()
+    assert not (s.root / key).exists()
+
+
+def test_live_events_and_checkpoint(client):
+    from concurrent.futures import ThreadPoolExecutor
+
+    key = upload(client)
+    post(client, "analyze", {"id": key, "revision": 0})
+    with ThreadPoolExecutor() as pool:
+        stream = pool.submit(
+            client.get, f"/api/jobs/{key}/events", headers={"Last-Event-ID": "1"}
+        )
+        time.sleep(0.2)
+        assert not stream.done()
+        run()
+        response = stream.result(timeout=5)
+    assert response.headers["content-type"].startswith("text/event-stream")
+    assert [line for line in response.text.splitlines() if line.startswith("id: ")] == [
+        "id: 2",
+        "id: 3",
+        "id: 4",
+        "id: 5",
+    ]
+    record = main.store.load(key)
+    (main.store.root / key / record["baseline"] / "book.json").write_bytes(b"changed")
+    post(client, "convert", config(key), "changed", 409)
+    assert state(client, key)["state"] == "awaiting_configuration"
+
+
+def test_preview_strips_active_content(tmp_path):
+    from zipfile import ZipFile
+
+    from backend.epub import build
+    from backend.workers.engine import preview
+    from examples.qualify_kfx import prose
+
+    src = tmp_path / "book.epub"
+    dest = tmp_path / "unsafe.epub"
+    build(prose(tmp_path / "test.docx"), "modern", src)
+    with ZipFile(src) as original, ZipFile(dest, "w") as copy:
+        for name in original.namelist():
+            raw = original.read(name)
+            if name.endswith(".xhtml"):
+                raw = raw.replace(
+                    b"<body>",
+                    b'<body><script>secret()</script><a href="https://example.org" onclick="bad()">Label</a><iframe src="https://example.org"/><style>bad()</style>',
+                )
+            copy.writestr(name, raw)
+    html = preview(dest)
+    assert "Label" in html and "Mara watched" in html
+    assert all(
+        term not in html
+        for term in ("secret", "example.org", "onclick", "bad()", "iframe", "<script")
+    )
+
+
+@pytest.mark.skipif(not os.getenv("EPUBCHECK_JAR"), reason="EPUBCheck required")
+def test_review_resubmit(client, tmp_path):
+    from zipfile import ZipFile
+
+    from backend.epub import build
+    from examples.qualify_kfx import prose
+
+    src = tmp_path / "book.epub"
+    build(prose(tmp_path / "test.docx"), "classic", src)
+    stream = BytesIO()
+    with ZipFile(src) as original, ZipFile(stream, "w") as copy:
+        for name in original.namelist():
+            if name != "mimetype":
+                copy.writestr(name, original.read(name))
+    key = upload(client, stream.getvalue(), "epub")
+    post(client, "analyze", {"id": key, "revision": 0})
+    run()
+    cfg = {
+        "id": key,
+        "revision": 0,
+        "toc": "preserve",
+        "mode": "preserve_formatting",
+        "outputs": ["epub"],
+        "autoRepair": False,
+    }
+    post(client, "convert", cfg, "build")
+    run()
+    assert state(client, key)["state"] == "awaiting_configuration"
+    assert (
+        client.get("/api/analysis/" + key).json()["reviewItems"][0]["issueId"]
+        == "epub_review"
+    )
+    cfg.update(revision=1, autoRepair=True)
+    post(client, "convert", cfg, "unresolved", 422)
+    cfg["decisions"] = [{"issueId": "epub_review", "optionId": "recheck"}]
+    post(client, "convert", cfg, "approved")
+    run()
+    assert state(client, key)["state"] == "ready"
+
+
+@pytest.mark.parametrize(
+    "entry",
+    [
+        "../path",
+        "C:/file",
+        "a\\b",
+        "a/./b",
+        "deep/" * 21 + "a",
+        "link",
+        "nested",
+        "collision",
+        "ratio",
+    ],
+)
+def test_archive_guards(entry):
+    from zipfile import ZIP_DEFLATED, ZipFile, ZipInfo
+
+    from backend.packages import inspect_package
+
+    buf = BytesIO()
+    with ZipFile(buf, "w", compression=ZIP_DEFLATED) as z:
+        if entry == "link":
+            link = ZipInfo("link")
+            link.external_attr = 0o120777 << 16
+            z.writestr(link, "target")
+        elif entry == "nested":
+            z.writestr("asset", b"PK\x03\x04")
+        elif entry == "collision":
+            z.writestr("File", "a")
+            z.writestr("file", "b")
+        else:
+            z.writestr(entry, b"A" * (200000 if entry == "ratio" else 1))
+    if entry == r"a\b":
+        # Windows normalizes separators when writing a ZIP.
+        buf = BytesIO(buf.getvalue().replace(b"a/b", rb"a\b"))
+    with ZipFile(buf) as z, pytest.raises(ValueError):
+        inspect_package(z)
+
+
+def test_session_slot_survives_missing_job_cookie(client):
+    key = upload(client)
+    client.cookies.delete("bh_job")
+    response = client.post(
+        "/api/upload",
+        files={"file": ("book.docx", manuscript(), main.MIMES["docx"])},
+        data={"turnstileToken": "local-test", "allowExternalAi": "false"},
+    )
+    assert response.status_code == 429
+    assert client.delete("/api/session/" + key).status_code == 204
+    assert upload(client) != key
+
+
+def test_queue_limit_includes_both_queues(client, monkeypatch):
+    from backend.jobs import store
+
+    monkeypatch.setattr(store, "QUEUE_LIMIT", 1)
+    key = upload(client)
+    queue = main.store.queue(True)
+    task = queue.enqueue_call(
+        "backend.workers.runner.execute", args=("test", 0, "dummy")
+    )
+    try:
+        post(client, "analyze", {"id": key, "revision": 0}, status=429)
+        assert state(client, key)["state"] == "uploaded"
+    finally:
+        queue.remove(task.id)
+        task.delete()
+
+
+def test_purge_retries_when_windows_file_busy(client, monkeypatch):
+    key = upload(client)
+    folder = main.store.root / key
+    with monkeypatch.context() as patch:
+
+        def locked(path):
+            (path / ".bookhiiv").unlink()
+            raise PermissionError()
+
+        patch.setattr(shutil, "rmtree", locked)
+        assert client.delete("/api/session/" + key).status_code == 204
+        assert client.get("/api/jobs/" + key).status_code == 410
+        assert main.store.db.get("bh:overdue")
+    main.store.sweep()
+    assert not folder.exists()
+
+
+def test_staging_fail_closed(client, monkeypatch):
+    monkeypatch.setenv("BOOKHIIV_PROFILE", "staging")
+    assert client.get("/health/live").status_code == 200
+    assert client.get("/health/ready").status_code == 503
+    assert client.get("/api/capabilities").status_code == 403
+    monkeypatch.delenv("BOOKHIIV_LOCAL_TOKEN")
+    for name, value in [
+        ("TURNSTILE_SECRET", "test"),
+        ("TURNSTILE_SITE_KEY", "public"),
+        ("BOOKHIIV_PROXY", "testclient"),
+    ]:
+        monkeypatch.setenv(name, value)
+    assert client.get("/api/capabilities").status_code == 403
+    client.headers["X-BookHiiv-IP"] = "192.0.2.1"
+    assert client.get("/api/capabilities").json()["browserToken"] is None
+    assert client.post("/api/analyze", json={}).status_code == 503
+    for key in ["bh:standard", "bh:cleanup"]:
+        main.store.db.set(key, "ok", ex=10)
+    main.store.db.delete("bh:overdue")
+    assert client.get("/health/ready").status_code == 200
+    monkeypatch.setenv("BOOKHIIV_MIN_FREE", str(10**18))
+    assert client.get("/health/ready").status_code == 503
+
+
+@pytest.mark.parametrize(
+    "result,status",
+    [
+        ({"success": True, "hostname": "wrong", "action": "upload"}, 403),
+        ({"success": True, "hostname": "localhost", "action": "other"}, 403),
+        ({"success": False}, 403),
+        (None, 503),
+    ],
+)
+def test_siteverify_fails_closed(result, status, monkeypatch):
+    from backend.api import admission
+    from backend.jobs.store import Problem
+
+    monkeypatch.setenv("TURNSTILE_SECRET", "fixture")
+    monkeypatch.setenv("BOOKHIIV_ORIGIN", ORIGIN)
+
+    def reply(request, timeout):
+        assert (
+            request.full_url
+            == "https://challenges.cloudflare.com/turnstile/v0/siteverify"
+        )
+        if result is None:
+            raise TimeoutError()
+        return BytesIO(json.dumps(result).encode())
+
+    monkeypatch.setattr(admission, "urlopen", reply)
+    with pytest.raises(Problem) as error:
+        admission.verify("test", "192.0.2.1")
+    assert error.value.status == status

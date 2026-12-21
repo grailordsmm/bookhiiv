@@ -1,0 +1,5 @@
+body { font-family: serif; }
+h1 { text-align: center; margin: 3em 0 2em; }
+p { margin: 0; text-indent: 1.5em; }
+h1 + p, .scene + p { text-indent: 0; }
+.scene { letter-spacing: .3em; }

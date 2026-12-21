@@ -1,0 +1,29 @@
+{
+  "name": "bookhiiv-web",
+  "private": true,
+  "scripts": {
+    "build": "esbuild reader.ts --bundle --minify --outfile=public/reader.js && next build --webpack",
+    "check": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@radix-ui/react-slot": "1.5.4",
+    "class-variance-authority": "0.7.1",
+    "epubjs": "0.3.93",
+    "jszip": "3.10.2",
+    "lucide-react": "1.94.0",
+    "next": "16.5.3",
+    "react": "19.3.1",
+    "react-dom": "19.3.1"
+  },
+  "devDependencies": {
+    "@types/node": "26.6.12",
+    "@types/react": "19.3.4",
+    "@types/react-dom": "19.3.0",
+    "esbuild": "0.28.2",
+    "prettier": "3.10.3",
+    "typescript": "7.1.2"
+  },
+  "overrides": {
+    "@xmldom/xmldom": "0.9.12"
+  }
+}
