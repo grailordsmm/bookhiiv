@@ -669,6 +669,11 @@ def delete(request: Request, key: Id):
 
 # Static export only. No access to source files or private job storage.
 if not admission.staging() and os.getenv("BOOKHIIV_LOCAL_WEB") == "1":
+
+    @app.get("/favicon.ico", include_in_schema=False)
+    def no_favicon():
+        return Response(status_code=204)
+
     app.mount(
         "/",
         StaticFiles(

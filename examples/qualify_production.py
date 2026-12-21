@@ -24,6 +24,7 @@ from backend.epub import build
 from backend.word import extract
 from tests.test_phases import epub2
 
+from .production_report import write_summary
 from .qualify_jobs import service
 
 ROOT = Path("out/production-qualification")
@@ -323,9 +324,29 @@ def run():
     }
     print(folder, flush=True)
     with service(staging=True) as (origin, _, cert, root, url):
+        from .qualify_staging import isolation
+
+        print("Checking isolated runtime and EPUBCheck", flush=True)
+        started = time.perf_counter()
+        parts = isolation(root)
+        data["sandboxPreflightSeconds"] = round(time.perf_counter() - started, 3)
+        parts["launchAndTeardown"] = round(
+            data["sandboxPreflightSeconds"] - sum(parts.values()), 3
+        )
+        data["sandboxBreakdownSeconds"] = parts
+        print("Sandbox ready", data["sandboxPreflightSeconds"], flush=True)
         data["versions"]["redis"] = Redis.from_url(url).info("server")["redis_version"]
+        uploads = 0
+        data["cooldownSeconds"] = 0
         for batch in batches:
+            # One loopback IP has 12 uploads per 60-second admission window.
+            if uploads + len(batch) > 12:
+                print("Waiting for staging upload budget", flush=True)
+                time.sleep(61)
+                data["cooldownSeconds"] += 61
+                uploads = 0
             measured = measure(batch, origin, cert, folder, root, url)
+            uploads += len(batch)
             data["batches"].append(measured)
             save(folder / "load.json", data)
             print([case.name for case in batch], measured["seconds"], flush=True)
@@ -336,6 +357,7 @@ def run():
         folder / "readers.json",
         review(folder, [case for batch in batches for case in batch]),
     )
+    write_summary(folder)
     return folder
 
 

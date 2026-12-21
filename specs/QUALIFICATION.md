@@ -152,3 +152,38 @@ On 2026-12-21 the private Windows staging profile passed its local checks. The [
 | Regression | 141 Python tests passed. TypeScript, web production build and Ruff passed. |
 
 The gateway and worker ran locally on Windows. Siteverify and the browser challenge used offline fixtures. The staging journey exercised synthetic DOCX. Native EPUB is covered separately by the engine and job tests. See [security limits](SECURITY.md#private-staging-controls) for disk sampling and host assumptions. Public deployment, Linux isolation, live Cloudflare verification and production qualification remain pending.
+
+## Phase 14 private qualification
+
+On 2026-12-21 the [18-job exercise](TESTING.md#phase-14-production-qualification) exited successfully on Windows 11 with one standard worker, four logical processors assigned, queue limit four, 8 GiB disk reserve and offline Turnstile. Local evidence is in `out/production-qualification/20261221T133458Z` under load.json, readers.json, summary.json and per-job QA files and screenshots. The run used Python 3.12.12, Temurin 17.0.21.1, Redis 8.12.2, Caddy 2.10.2, EPUBCheck 5.4.0, EbookLib 0.21, EPUB.js 0.3.93 and Chromium 159.0.8154.112.
+
+| Input | Jobs passed | Median seconds | p95 and p99 seconds | Jobs per active minute in dedicated batches |
+|---|---:|---:|---:|---:|
+| DOCX | 9/9 | 72.866 | 92.887 | 1.809 |
+| EPUB | 9/9 | 42.296 | 65.282 | 3.627 |
+
+The first attempt timed out during sandbox startup and left a locked runtime DLL at teardown. The retry checked access isolation and ran a synthetic conversion with EPUBCheck before starting the client clock. This took 432.935 seconds. The six batches took 406.846 active seconds plus a separate 61-second admission cooldown. The first measured DOCX still took 53.451 seconds in analysis. Each route has only nine samples, so both upper percentiles equal the maximum. Across batches the highest sampled process-tree RSS was 527,265,792 bytes, scratch usage was 1,322,341 bytes and three jobs waited. No sustained capacity threshold was set.
+
+All downloaded EPUBs matched their QA hashes with zero final validator messages. Seven valid EPUBs were unchanged. Repairs corrected an EPUB 2 navigation path and restored the EPUB 3 mimetype entry. Ordered text, emphasis, chapter navigation and layout passed at 390 and 768 pixels. Review of all 12 distinct opening screenshots among 36 captures showed no horizontal clipping. Each batch purged its jobs and the successful stack removed its temporary directory. The proxy log filter and nested process shutdown changes were tested separately after the retry started. All 31 backend job cases passed across the main run and a DOC rerun after installing POI. Nine report and stack tests passed.
+
+Keep public admission closed. The sample covers synthetic prose and short bursts. Hardware checks, sustained testing on the deployment host, live admission controls and provider rates are outstanding. Cost fields remain null.
+
+### Cold startup comparison
+
+The 2026-12-21 rerun in `out/production-qualification/20261221T140033Z` used the same versions, four logical processors, single worker, fixture matrix and queue limit. Compare `comparison.csv` in that directory against `20261221T133458Z`. Both runs passed all 18 jobs, including two repairs, with zero final EPUBCheck messages. The reader reports matched and all 36 PNGs were byte-identical.
+
+| Metric | Original | Rerun |
+|---|---:|---:|
+| Cold sandbox preflight | 432.935 s | 227.242 s |
+| Active batches | 406.846 s | 251.058 s |
+| Upload cooldown | 61 s | 61 s |
+| DOCX median / p95 | 72.866 / 92.887 s | 41.093 / 66.548 s |
+| EPUB median / p95 | 42.296 / 65.282 s | 30.421 / 56.888 s |
+| Jobs per active minute | 2.655 | 4.302 |
+| Peak sampled batch RSS | 527,265,792 bytes | 634,548,224 bytes |
+
+A separate sequential probe reproduced the delay at 430.141 seconds. Copying the runtime took 2 seconds outside this measurement. Overlapping first imports in five short-lived sandbox children reduced the fresh preflight by 47.5%. The rerun spent 121.053 seconds loading dependencies and testing isolation, 49.434 seconds on remaining imports and book generation, 7.547 seconds validating and 49.208 seconds in other launch and teardown work. A separate previously loaded runtime took 11.64 seconds. No persistent cache, permission changes or timeout increases were needed for the optimization.
+
+All six batches finished faster. Five individual jobs took longer, including the EPUB 3 repair and large EPUB. Scheduling order differed between concurrent submissions. Peak sampled batch memory increased 20.35%. This measurement excludes preflight helpers. Some independent browser tests overlapped startup. One run per configuration cannot isolate the cause of every timing difference or establish sustained capacity.
+
+The web exercise passed at 390 and 1440 pixels with two verified revisions, a simulated capabilities outage, retry, dismissible input errors, keyboard navigation and expiry cleanup. A separate 320-pixel check covered EPUB selection, guidance, overflow and focus on removal. The initial 404 was the automatic favicon request. After the load test, local and staging servers were updated to return 204 for that request. The web rerun and gateway regression passed. The intentional outage and interrupted event stream generated network errors and Windows connection resets. No uncaught page exceptions were reported.

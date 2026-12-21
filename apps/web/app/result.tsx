@@ -142,16 +142,21 @@ export function Result({ w }: { w: Workspace }) {
             {report?.assets ?? report?.pages ?? info.counts.images ?? "Unknown"}{" "}
             images
           </p>
-          {report && (
-            <p>
-              {report.checks[0].messages.length} initial findings ·{" "}
-              {report.repairs.length} repairs · {issues.length} remaining
-            </p>
-          )}
-          {[
-            ...issues.map((i) => i.message || i.ID),
-            ...job.warnings.map((v) => v.message),
-          ].map((s, i) => (
+          {report &&
+            (report.checks[0].messages.length > 0 ||
+              report.repairs.length > 0 ||
+              issues.length > 0) && (
+              <p>
+                {report.checks[0].messages.length} initial findings ·{" "}
+                {report.repairs.length} repairs · {issues.length} remaining
+              </p>
+            )}
+          {Array.from(
+            new Set([
+              ...issues.map((i) => i.message || i.ID),
+              ...job.warnings.map((v) => v.message),
+            ]),
+          ).map((s, i) => (
             <p key={i} className="note">
               {s}
             </p>

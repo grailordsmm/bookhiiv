@@ -166,20 +166,12 @@ main {
 }
 .drop h2 {
   font-size: 24px;
-  margin: 12px auto 8px;
-}
-.drop > span {
-  margin-bottom: 12px;
-  color: var(--text);
+  margin: 12px auto 20px;
 }
 .drop small {
   margin-top: 18px;
   font-size: 16px;
   text-wrap: balance;
-}
-.drop i {
-  border-left: 1px solid #aaaab0;
-  margin: 0 14px;
 }
 .drop .privacy {
   font-size: 14px;
@@ -212,16 +204,12 @@ main {
 }
 .formatPair > svg {
   color: var(--text);
-  margin-bottom: 23px;
 }
 .formatPair div {
   display: grid;
   justify-items: center;
   gap: 5px;
   font-size: 18px;
-}
-.formatPair strong {
-  font-weight: 700;
 }
 .chosen {
   display: flex;
@@ -362,7 +350,7 @@ footer a {
   width: calc(100% - 80px);
   top: 23px;
 }
-.steps span {
+.steps span:first-child {
   display: grid;
   place-items: center;
   margin: 0 auto 4px;
@@ -373,7 +361,7 @@ footer a {
   font-size: 26px;
   font-weight: 600;
 }
-.done span,
+.done span:first-child,
 .supported svg,
 .choice b {
   background: #fff1f0;
@@ -383,7 +371,7 @@ footer a {
   color: var(--ink);
   font-weight: 600;
 }
-.steps [aria-current] span {
+.steps [aria-current] span:first-child {
   background: var(--accent);
   color: white;
 }
@@ -430,21 +418,6 @@ footer a {
   gap: 8px;
   overflow-wrap: anywhere;
   max-width: 100%;
-}
-.compact {
-  justify-content: start;
-  margin: 10px 0 22px;
-  gap: 16px;
-}
-.compact .formatPair {
-  gap: 16px;
-}
-.compact svg {
-  max-width: 45px;
-  height: auto;
-}
-.compact strong {
-  font-size: 14px;
 }
 .supported p {
   gap: 12px;
@@ -684,6 +657,20 @@ iframe {
   margin: 14px auto;
   text-align: center;
 }
+.hero .error {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  width: fit-content;
+  margin: 16px auto;
+  padding: 4px 12px;
+}
+.error .button {
+  flex-shrink: 0;
+  color: inherit;
+  padding: 8px;
+}
 .sr {
   position: absolute;
   clip-path: inset(50%);
@@ -692,13 +679,6 @@ iframe {
   overflow: hidden;
 }
 @media (max-width: 900px) {
-  .compact,
-  .compact .formatPair {
-    gap: 9px;
-  }
-  .compact svg {
-    width: 36px;
-  }
   .choice {
     padding: 12px;
   }
@@ -761,7 +741,7 @@ iframe {
   .steps li {
     font-size: clamp(9px, 2.65vw, 14px);
   }
-  .steps span {
+  .steps span:first-child {
     width: 31px;
     height: 31px;
     font-size: 16px;
@@ -783,10 +763,6 @@ iframe {
   }
   .chosen h1 {
     font-size: 21px;
-  }
-  .compact {
-    justify-content: center;
-    margin: 0 auto 18px;
   }
   .supported p {
     font-size: 14px;
@@ -823,9 +799,44 @@ iframe {
     gap: 10px;
   }
 }
-@media (max-width: 375px) {
+.mobile-step {
+  display: none;
+}
+@media (max-width: 600px) {
+  .mobile-step {
+    display: flex;
+    justify-content: space-between;
+    background: #fafafa;
+    padding: 16px 18px 0;
+    font-weight: 600;
+  }
+  .mobile-step span {
+    color: var(--text);
+    font-weight: 400;
+  }
+  .steps {
+    padding: 12px 16px 16px;
+    gap: 5px;
+  }
   .steps li {
-    font-size: 8.5px;
+    height: 5px;
+    border-radius: 4px;
+    background: var(--border);
+  }
+  .steps li.done,
+  .steps li[aria-current] {
+    background: var(--accent);
+  }
+  .steps li:not(:last-child):after {
+    display: none;
+  }
+  .steps li span:first-child,
+  .steps li .step-label {
+    position: absolute;
+    clip-path: inset(50%);
+    height: 1px;
+    width: 1px;
+    overflow: hidden;
   }
 }
 
@@ -856,10 +867,6 @@ iframe {
   }
   .drop small {
     font-size: 14px;
-  }
-  .drop i {
-    display: block;
-    border: 0;
   }
   .button.pick {
     font-size: 22px;

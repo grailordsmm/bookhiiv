@@ -2,6 +2,14 @@
 	admin off
 	auto_https disable_redirects
 	persist_config off
+	log default {
+		format filter {
+			wrap json
+			fields {
+				request delete
+			}
+		}
+	}
 }
 {$BOOKHIIV_ORIGIN} {
 	bind {$BIND_IP:127.0.0.1}
@@ -14,6 +22,9 @@
 	}
 	request_body {
 		max_size 50065536
+	}
+	handle /favicon.ico {
+		respond 204
 	}
 	handle /api/* {
 		reverse_proxy {$API_UPSTREAM} {

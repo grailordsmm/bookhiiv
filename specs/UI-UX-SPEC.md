@@ -19,4 +19,8 @@ Keep the preview available before downloading. Show optional output failure alon
 
 ## Interaction requirements
 
+Use the format icons as decoration. Show the enabled file types, limit and retention once in the drop zone. Show the chosen file's conversion path on selection and keep the features and FAQ on the landing screen. On phones, show the active step name, position and a six-part progress bar. Keep the full ordered list available to assistive technology.
+
+If capabilities cannot load, provide a plain-language retry in place. Allow dismissal of invalid selection and expired session messages and return focus to file selection. Preserve actionable warnings and confirmation before destructive actions. Omit duplicate warning text, secondary template badges and all-zero QA findings summaries. The full report remains downloadable.
+
 Provide a keyboard alternative to dragging, visible focus, labeled fields, inline errors and an announced current step. Move focus to the new heading on step changes. Announce stage changes without reading every progress tick. Stack cards and controls on narrow screens. Preserve selections on Back. Confirm destructive reset while work is active. Show expiry even after reconnect. See [API](API-SPEC.md) for recovery behavior.

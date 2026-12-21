@@ -79,14 +79,20 @@ export async function request<T>(
   if (idempotency) headers["Idempotency-Key"] = idempotency;
   if (body && !(body instanceof FormData))
     headers["Content-Type"] = "application/json";
+  const unavailable = () =>
+    new Failure(503, "Couldn’t connect to BookHiiv. Try again.");
   const r = await fetch("/api/" + path, {
     method,
     headers,
     body: body instanceof FormData ? body : JSON.stringify(body),
     cache: "no-store",
+  }).catch(() => {
+    throw unavailable();
   });
   if (r.status === 204) return undefined as T;
-  const result = await r.json();
+  const result = await r.json().catch(() => {
+    throw unavailable();
+  });
   if (!r.ok)
     throw new Failure(r.status, result.error?.message || "Please try again.");
   if (path === "capabilities") csrf = result.csrfToken;

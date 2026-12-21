@@ -49,6 +49,7 @@ export function useBook() {
     setExpired(timeout);
     setOffline(false);
     setBusy(false);
+    setProof("");
   }
   function fail(e: unknown) {
     if (e instanceof Failure && e.status === 410) {
@@ -77,12 +78,10 @@ export function useBook() {
     setCaps(data);
     if (data.currentJob) receive(data.currentJob);
     else if (!data.browserToken && !data.siteKey)
-      setError(
-        "The local upload service is offline. Start the BookHiiv web service to continue.",
-      );
+      setError("Uploads are temporarily unavailable.");
   }
   useEffect(() => {
-    restore().catch(fail);
+    void perform(restore);
   }, []);
   useEffect(() => {
     if (!job) return;
@@ -200,7 +199,11 @@ export function useBook() {
     if (files.length !== 1 || !f.size)
       return setError("Select one nonempty manuscript.");
     if (ext === "indd")
-      return setError("Export your InDesign document as IDML or EPUB first.");
+      return setError(
+        caps.inputs.includes("idml")
+          ? "Export your InDesign document as IDML or EPUB first."
+          : "Export your InDesign document as EPUB first.",
+      );
     if (!caps.inputs.includes(ext))
       return setError(
         "Unsupported file. Choose a supported manuscript format.",
@@ -346,6 +349,11 @@ export function useBook() {
     offline,
     error,
     setError,
+    retryConnection: () => perform(restore),
+    dismiss: () => {
+      setError("");
+      setExpired(false);
+    },
     select,
     start,
     reset,

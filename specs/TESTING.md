@@ -42,3 +42,21 @@ Run the [web qualification](../examples/qualify_web.py) using the [local instruc
 Run the [private staging exercise](../README.md#private-windows-staging) and the complete Python test suite. Require HTTPS proxy admission, IP and session limits, spoofed IP replacement, a Chromium upload and reset, a real sandboxed conversion, SSE reconnect, a restrictive preview policy, foreign-session denial, matching download hash, deletion, expiry during an active attempt and a sweep after job-record loss. The isolation probe must read its own input, fail to modify it, fail to read a different directory and fail to connect to a listening host socket that a control client can reach.
 
 The [job tests](../tests/test_jobs.py) also exercise archive rejection, active preview markup removal, queue saturation, cleanup retry, storage pressure, wrong challenge action or hostname and verifier timeout. Treat live Cloudflare behavior, the eventual host firewall and sustained load as separate checks.
+
+## Phase 14 production qualification
+
+Compare cold launches using newly prepared runtimes. The sandbox probe imports independent module groups concurrently inside the same capability-free AppContainer before generating a synthetic EPUB and validating it. Its five helpers exit before Java launches. Require all imports, file and network canaries and EPUBCheck to pass. The sandbox timer excludes runtime copying and service setup. The breakdown includes imports and canaries, remaining imports and book generation, EPUBCheck and the residual launch and teardown time. Do not compare a repeat launch of a previously loaded runtime to a fresh run.
+
+Use the [private staging setup](../README.md#private-windows-staging) with four logical processors and at least 8 GiB free plus room for scratch files. Run `python -m examples.qualify_production`. Retain the timestamped directory under `out/production-qualification` privately. A failed run can leave partial evidence. Require a successful exit and a fresh summary.
+
+The fixture matrix includes 18 jobs in six batches with one worker. It covers four Word designs including preservation, intact EPUB 3, EPUB 2 and 3 repair and larger synthetic inputs. The runner waits 61 seconds before a batch would exceed the staging IP upload allowance. It records latency through download, including queue time. Batch duration includes deletion. Inspect load.json for individual timings and sampled resource peaks, QA files for validation and readers.json for EbookLib and Chromium EPUB.js checks at 390 and 768 pixels. Review screenshots and actual books independently, including navigation, emphasis, clipping and hardware readers.
+
+[summary.json generation](../examples/production_report.py) verifies the matrix, reader coverage and downloaded hashes against QA. Per-route nearest-rank percentiles include mixed batches. With nine observations per route the p95 and p99 both represent the slowest job. Throughput, resource peaks and cost use only the two single-route batches per route. Sampled process memory can count shared pages more than once. These short bursts cannot establish sustained capacity.
+
+To recheck a run and price it, set the following PowerShell variables to the run directory and actual provider rates, then run
+
+```powershell
+python -m examples.production_report $runDirectory --host-usd-hour $hostHourlyRate --epub-usd-gb $egressRate
+```
+
+The estimate divides active host time and downloaded EPUB egress in decimal GB by completed jobs. It excludes idle time, cooldowns, retries, other traffic, storage and external services. Missing rates produce null. Run `python -m unittest tests.test_production_report` for synthetic report tests. Before opening admission, repeat under sustained load on the target host, document failures and costs, complete privacy and manual reader checks and record accepted limits in the roadmap.

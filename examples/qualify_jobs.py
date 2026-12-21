@@ -17,6 +17,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 import httpx2
+import psutil
 from cryptography import x509
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import ec
@@ -168,8 +169,20 @@ def exercise(client, secret):
 
 def stop(proc):
     if proc.poll() is None:
+        # On Windows a venv launcher can outlive or orphan the real worker.
+        # Wait for its descendants to release the disposable runtime DLLs.
+        try:
+            children = psutil.Process(proc.pid).children(recursive=True)
+        except psutil.NoSuchProcess:
+            children = []
         proc.terminate()
+        for child in reversed(children):
+            try:
+                child.kill()
+            except psutil.NoSuchProcess:
+                pass
         proc.wait(timeout=10)
+        psutil.wait_procs(children, timeout=10)
 
 
 @contextmanager

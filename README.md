@@ -148,3 +148,14 @@ python -m examples.qualify_staging
 ```
 
 The exercise starts a temporary HTTPS gateway and private services on random loopback ports. It does not use the development session on port 8012. It replaces Cloudflare responses with controlled fixtures and removes the stack on exit. Check the command exit status and [local report](out/staging-qualification/report.json) together. See [deployment](specs/DEPLOYMENT.md) for the profile and limits. Never expose the exercise or the local development token to a public listener.
+
+## Phase 14 qualification
+
+Use the private Windows staging environment above, including the built site and browser. The disposable AppContainer needs read and execute access to the JDK. Use a dedicated JDK directory with no private files. From the project root run
+
+```powershell
+python -m pytest -q tests/test_production_report.py tests/test_qualification_stack.py
+python -m examples.qualify_production
+```
+
+The first sandbox startup can take several minutes on a new runtime. The runner checks isolation and validates a synthetic book inside the sandbox before timing 18 jobs. It writes the startup duration separately. Keep the printed directory under `out/production-qualification` private. See [Phase 14 testing](specs/TESTING.md#phase-14-production-qualification) for the evidence checklist and optional cost calculation.

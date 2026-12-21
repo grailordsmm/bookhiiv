@@ -48,6 +48,9 @@ def main():
                 ), name
                 page.screenshot(path=str(folder / f"{name}-{width}.png"))
 
+        page.route(
+            "**/api/capabilities", lambda r: r.fulfill(status=503, body="Offline")
+        )
         for _ in range(50):
             try:
                 page.goto(origin)
@@ -55,8 +58,13 @@ def main():
             except BrowserError:
                 time.sleep(0.1)
         try:
+            expect(page.locator("main [role=alert]")).to_contain_text("connect")
+            page.unroute("**/api/capabilities")
+            button("Try again").click()
             expect(button("Select file")).to_be_enabled()
+            expect(page.locator("main [role=alert]")).to_have_count(0)
             expect(page.locator("header, link[rel~=icon]")).to_have_count(0)
+            assert page.request.get(origin + "/favicon.ico").status == 204
             shot("landing")
             expect(button("Select file")).to_have_css(
                 "background-color", "rgb(229, 50, 45)"
@@ -74,16 +82,23 @@ def main():
                 }
             )
             expect(page.locator("main [role=alert]")).to_contain_text("IDML")
+            button("Dismiss").click()
+            expect(page.locator("main [role=alert]")).to_have_count(0)
+            expect(button("Select file")).to_be_focused()
             button("Select file").focus()
             with page.expect_file_chooser() as chooser:
                 page.keyboard.press("Enter")
             chooser.value.set_files(source)
+            expect(page.locator(".supported h3")).to_have_text("DOCX to EPUB")
+            expect(page.locator(".supported")).not_to_contain_text("IDML")
+            expect(page.locator("main [role=alert]")).to_have_count(0)
             shot("upload")
             button("Continue").click()
             expect(page.locator("h1")).to_contain_text("at a glance", timeout=20000)
             shot("analysis")
             button("Continue").click()
             expect(page.locator("input[value=preserve_layout]")).to_be_disabled()
+            expect(page.get_by_text("Suggested")).to_have_count(0)
             page.locator("input[value=apply_template]").check()
             page.locator("input[value=modern]").check()
             shot("format")
@@ -114,6 +129,7 @@ def main():
             expect(page.locator(".original")).to_contain_text("A bell rang out.")
             page.get_by_text("Compare extracted text").click()
             shot("download")
+            expect(page.get_by_text("0 initial findings", exact=False)).to_have_count(0)
 
             def download(name):
                 with page.expect_download() as event:
@@ -143,6 +159,7 @@ def main():
             assert not list((root / "jobs").iterdir())
             page.unroute("**/events")
             page.set_viewport_size({"width": 390, "height": 844})
+            expect(page.locator(".mobile-step")).to_be_hidden()
             page.locator(".drop").evaluate(
                 """(target, data) => {
                 const transfer = new DataTransfer();
@@ -184,6 +201,9 @@ def main():
             db.set(key, json.dumps(job), keepttl=True)
             page.reload()
             expect(page.locator("main [role=alert]")).to_contain_text("expired")
+            button("Dismiss").click()
+            expect(button("Select file")).to_be_focused()
+            expect(page.locator("main [role=alert]")).to_have_count(0)
             for _ in range(60):
                 if not list((root / "jobs").iterdir()):
                     break
@@ -198,6 +218,9 @@ def main():
                         "widths": [390, 1440],
                         "verifiedRevisionHashes": checked,
                         "passed": [
+                            "capability outage and recovery",
+                            "dismiss errors and restore focus",
+                            "file-specific guidance",
                             "file picker",
                             "drop",
                             "disabled layout",

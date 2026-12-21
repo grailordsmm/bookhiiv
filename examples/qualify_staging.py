@@ -66,6 +66,7 @@ def isolation(root):
                 raise AssertionError("Sandbox reached the host listener")
         finally:
             user.DeleteAppContainerProfile("BookHiiv." + work.name)
+    return json.loads((work / "timings.json").read_text())
 
 
 def browser_test(origin, secret, root):

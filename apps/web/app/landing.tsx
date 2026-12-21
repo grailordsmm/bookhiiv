@@ -10,18 +10,9 @@ import {
 import { Button } from "../components/ui/button";
 import type { Caps } from "./api";
 import { useState } from "react";
-export function Formats({
-  compact = false,
-  staging = false,
-}: {
-  compact?: boolean;
-  staging?: boolean;
-}) {
+export function Formats({ staging = false }: { staging?: boolean }) {
   return (
-    <div
-      className={"formats" + (compact ? " compact" : "")}
-      aria-label={staging ? "DOCX to EPUB" : "Word, PDF and IDML to EPUB"}
-    >
+    <div className="formats" aria-hidden="true">
       {[
         [staging ? "DOCX" : "DOC", "W", "#2366e6"],
         ["PDF", "PDF", "#ee344b"],
@@ -64,7 +55,6 @@ export function Formats({
                   />
                 )}
               </svg>
-              <strong>{name}</strong>
             </div>
           </div>
         ))}
@@ -95,8 +85,7 @@ export function Drop({
       }}
     >
       <CloudUpload size={76} strokeWidth={1.4} />
-      <h2>Drag and drop your file here</h2>
-      <span>or</span>
+      <h2>Drop your manuscript here</h2>
       <Button
         className="pick"
         disabled={!caps?.browserToken && !caps?.siteKey}
@@ -105,22 +94,20 @@ export function Drop({
         <File />
         Select file
       </Button>
-      <small>
-        Supported formats:{" "}
-        {caps ? caps.inputs.map((s) => "." + s).join(", ") : "Checking…"} <i />{" "}
-        Max file size: {caps ? caps.maxBytes / 1e6 + " MB" : "…"}
-      </small>
-      <small className="privacy">
-        {caps?.siteKey &&
-          "Private staging · Cloudflare verifies uploads. Use synthetic files only. "}
-        Private session · Files deleted after{" "}
-        {caps?.expiresIn === 3600
-          ? "one hour"
-          : caps
-            ? caps.expiresIn + " seconds"
-            : "the session expires"}{" "}
-        or when you delete them.
-      </small>
+      {caps && (
+        <>
+          <small>
+            {caps.inputs.join(", ").toUpperCase()} · Up to {caps.maxBytes / 1e6}{" "}
+            MB
+          </small>
+          <small className="privacy">
+            {caps.siteKey && "Use synthetic files only. "}
+            Files are private and deleted after{" "}
+            {caps.expiresIn === 3600 ? "one hour" : caps.expiresIn + " seconds"}
+            .
+          </small>
+        </>
+      )}
     </div>
   );
 }
@@ -128,8 +115,8 @@ export function Features() {
   const features = [
     [
       Zap,
-      "Fast conversion",
-      "Turn a manuscript into an EPUB without signing up.",
+      "No account needed",
+      "Upload your manuscript and review its chapters.",
     ],
     [
       Layers,
@@ -156,17 +143,26 @@ export function Features() {
     </div>
   );
 }
-export function Supported({ staging = false }: { staging?: boolean }) {
+export function Supported({ file }: { file: File }) {
+  const format = file.name.split(".").pop()?.toUpperCase();
+  const native = format === "EPUB";
+  const steps = native
+    ? [
+        "Check the existing EPUB",
+        "Review any issues before repair",
+        "Keep the original layout and styles",
+      ]
+    : [
+        "Review the detected chapters",
+        format === "PDF"
+          ? "Choose an available layout"
+          : "Choose a template or keep your formatting",
+        "Preview and download the checked EPUB",
+      ];
   return (
     <aside className="supported">
-      <Formats compact staging={staging} />
-      <h3>Supported conversions</h3>
-      {[
-        staging ? "DOCX to EPUB" : "DOC, DOCX, PDF and IDML to EPUB",
-        "Check and repair an existing EPUB",
-        "Choose a professional template",
-        "Keep supported formatting or layout",
-      ].map((text) => (
+      <h3>{native ? "Check and repair EPUB" : format + " to EPUB"}</h3>
+      {steps.map((text) => (
         <p key={text}>
           <Check size={21} />
           {text}

@@ -132,7 +132,7 @@ function Format({ w }: { w: Workspace }) {
                   ? a.format === "epub"
                     ? "Native repair keeps the original layout."
                     : id === "preserve_layout"
-                      ? "Requires verified page geometry."
+                      ? "Available for fixed-layout PDFs."
                       : "No reflowable text is available."
                   : a.format === "epub"
                     ? "Keep the existing package, layout and styles."
@@ -156,7 +156,6 @@ function Format({ w }: { w: Workspace }) {
                   onChange={() => w.change({ template: t })}
                 />
                 <strong>{t}</strong>
-                {a.template === t && <b>Suggested</b>}
                 <img alt={t + " page sample"} src={"/" + t + ".png"} />
               </label>
             ))}
@@ -354,7 +353,11 @@ function WorkspaceBody({ w }: { w: Workspace }) {
             <small>{bytes(w.file!.size)}</small>
             {w.progress !== null ? (
               <>
-                <progress max="100" value={w.progress} />
+                <progress
+                  aria-label="Upload progress"
+                  max="100"
+                  value={w.progress}
+                />
                 {w.progress}%
               </>
             ) : (
@@ -364,7 +367,7 @@ function WorkspaceBody({ w }: { w: Workspace }) {
               </Button>
             )}
           </div>
-          <Supported staging={!!w.caps?.siteKey} />
+          <Supported file={w.file!} />
         </div>
         <div className="actions">
           {w.caps?.siteKey && (
@@ -378,7 +381,7 @@ function WorkspaceBody({ w }: { w: Workspace }) {
             disabled={w.busy || (!!w.caps?.siteKey && !w.proof)}
             onClick={w.start}
           >
-            {w.error ? "Retry upload" : "Continue"}
+            {w.busy ? "Uploading�" : w.error ? "Retry upload" : "Continue"}
             <ArrowRight />
           </Button>
         </div>
@@ -472,10 +475,15 @@ export default function Home() {
   const w = useBook();
   const main = useRef<HTMLElement>(null);
   const started = !!w.file || !!w.job;
+  const available = !!(w.caps?.siteKey || w.caps?.browserToken);
   useEffect(() => {
     if (started || w.expired) {
       main.current?.querySelector("h1")?.focus({ preventScroll: true });
       window.scrollTo(0, 0);
+    } else if (available) {
+      main.current
+        ?.querySelector<HTMLButtonElement>(".pick")
+        ?.focus({ preventScroll: true });
     }
   }, [
     w.step,
@@ -502,25 +510,45 @@ export default function Home() {
           <section className="hero">
             <h1 tabIndex={-1}>Convert to eBook</h1>
             <p className="lead">
-              {w.caps?.siteKey
-                ? "Convert a DOCX manuscript or check an existing EPUB."
-                : "Turn your Word, PDF, or IDML manuscript into a ready-to-read EPUB."}
+              Create an EPUB or check and repair an existing one.
             </p>
-            {w.expired && (
-              <p role="alert">
-                Your session expired. Select your file to start again.
-              </p>
-            )}
-            {w.error && (
+            {(w.expired || w.error) && (
               <div role="alert" className="error">
-                {w.error}
+                {w.error ||
+                  "Your session expired. Select your file to start again."}
+                {available ? (
+                  <Button
+                    variant="ghost"
+                    aria-label="Dismiss"
+                    onClick={() => {
+                      w.dismiss();
+                      main.current
+                        ?.querySelector<HTMLButtonElement>(".pick")
+                        ?.focus();
+                    }}
+                  >
+                    <X />
+                  </Button>
+                ) : (
+                  <Button
+                    variant="ghost"
+                    disabled={w.busy}
+                    onClick={w.retryConnection}
+                  >
+                    Try again
+                  </Button>
+                )}
               </div>
             )}
-            <Formats staging={!!w.caps?.siteKey} />
+            {w.caps && <Formats staging={!!w.caps.siteKey} />}
             <Drop caps={w.caps} select={w.select} />
           </section>
         ) : (
           <section className="panel">
+            <div className="mobile-step" aria-hidden="true">
+              {steps[w.step - 1]}
+              <span>{w.step} of 6</span>
+            </div>
             <ol className="steps" aria-label="Conversion steps">
               {steps.map((label, i) => (
                 <li
@@ -531,7 +559,7 @@ export default function Home() {
                   <span>
                     {i < w.step - 1 ? <Check aria-label="Completed" /> : i + 1}
                   </span>
-                  {label}
+                  <span className="step-label">{label}</span>
                 </li>
               ))}
             </ol>
@@ -569,8 +597,12 @@ export default function Home() {
             )}
           </div>
         )}
-        {!started && <Features />}
-        <Details caps={w.caps} />
+        {!started && w.caps && (
+          <>
+            <Features />
+            <Details caps={w.caps} />
+          </>
+        )}
       </main>
     </div>
   );
