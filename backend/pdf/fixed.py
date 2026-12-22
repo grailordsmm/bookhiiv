@@ -53,7 +53,9 @@ def verify_fixed(path, frames):
                 raise ValueError("Page raster mismatch")
 
 
-def build_fixed(pdf, meta, dest):
+def build_fixed(pdf, meta, dest, *, dpi=144):
+    if dpi not in (96, 108, 144):
+        raise ValueError("Unsupported fixed PDF resolution")
     package, spine, item = package_parts(meta)
     md = package.find("metadata")
     ET.SubElement(md, "meta", property="rendition:layout").text = "pre-paginated"
@@ -72,12 +74,14 @@ def build_fixed(pdf, meta, dest):
         )
         for i in range(len(pdf)):
             key = f"page{i + 1}"
-            image = render(pdf, i, 2)
+            image = render(pdf, i, dpi / 72)
             data = png(image)
             w, h = image.size
             total += len(data)
             if total > 48_000_000:
-                raise ValueError("Fixed-layout images exceed the EPUB size budget")
+                raise ValueError(
+                    "Fixed-layout images exceed the EPUB size budget. Try a lower --fixed-dpi."
+                )
             frames.append(Frame(key, w, h, sha256(data).hexdigest()))
             label = f"Page {i + 1}"
             doc, body = page(label, meta.language)
@@ -108,13 +112,13 @@ def build_fixed(pdf, meta, dest):
     return frames
 
 
-def fixed(path, output, *, auto=True, stage=None, **kwargs):
+def fixed(path, output, *, auto=True, stage=None, dpi=144, **kwargs):
     with (
         open_pdf(path, **kwargs) as (pdf, _, source, meta),
         TemporaryDirectory(dir=Path(output).parent) as folder,
     ):
         dest = Path(folder) / "fixed.epub"
-        frames = build_fixed(pdf, meta, dest)
+        frames = build_fixed(pdf, meta, dest, dpi=dpi)
         result = qualify(
             dest,
             output,
@@ -131,7 +135,9 @@ def fixed(path, output, *, auto=True, stage=None, **kwargs):
             "sourceFormat": "pdf",
             "sourceId": source.id,
             "layout": "fixed",
+            "pdfEngine": "docling-parse",
             "pages": len(frames),
+            "dpi": dpi,
             "ocrPages": [],
             "warnings": [
                 "Image-based pages lack searchable text and text reflow. Review accessibility before publication."

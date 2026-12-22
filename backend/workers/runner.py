@@ -37,7 +37,15 @@ def owns(j, revision, task, lease):
 
 def complete(j, work, code):
     if code:
-        if code == 10 and j["state"] in ("validating_epub", "repairing"):
+        if code == 10 and (j.get("config") or {}).get("autoRepair"):
+            j["error"] = error(
+                "invalid_input",
+                "We couldn’t safely fix this file. Please upload a corrected copy.",
+                j["state"],
+                False,
+            )
+            transition(j, "failed")
+        elif code == 10 and j["state"] in ("validating_epub", "repairing"):
             j["repairReview"] = True
             j["warnings"] = [
                 {

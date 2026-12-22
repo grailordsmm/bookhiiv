@@ -74,23 +74,26 @@ def main():
             expect(page.locator(".features article")).to_have_count(3)
             expect(page.locator(".providers")).to_have_count(0)
 
-            page.locator("#browse").set_input_files(
-                {
-                    "name": "bad.indd",
-                    "mimeType": "application/octet-stream",
-                    "buffer": b"bad",
-                }
-            )
-            expect(page.locator("main [role=alert]")).to_contain_text("IDML")
-            button("Dismiss").click()
-            expect(page.locator("main [role=alert]")).to_have_count(0)
-            expect(button("Select file")).to_be_focused()
+            for ext in ("idml", "indd"):
+                expect(page.locator("main")).not_to_contain_text(ext.upper())
+                page.locator("#browse").set_input_files(
+                    {
+                        "name": f"bad.{ext}",
+                        "mimeType": "application/octet-stream",
+                        "buffer": b"bad",
+                    }
+                )
+                expect(page.locator("main [role=alert]")).to_contain_text(
+                    "Unsupported file"
+                )
+                button("Dismiss").click()
+                expect(page.locator("main [role=alert]")).to_have_count(0)
+                expect(button("Select file")).to_be_focused()
             button("Select file").focus()
             with page.expect_file_chooser() as chooser:
                 page.keyboard.press("Enter")
             chooser.value.set_files(source)
             expect(page.locator(".supported h3")).to_have_text("DOCX to EPUB")
-            expect(page.locator(".supported")).not_to_contain_text("IDML")
             expect(page.locator("main [role=alert]")).to_have_count(0)
             shot("upload")
             button("Continue").click()
@@ -158,6 +161,50 @@ def main():
             expect(button("Select file")).to_be_enabled()
             assert not list((root / "jobs").iterdir())
             page.unroute("**/events")
+            raw_source = folder / "Unstyled.docx"
+            raw_doc = Document()
+            for line in (
+                "THE LAST HORIZON",
+                "A Novel",
+                "Emily Carter",
+                "© 2026 Emily Carter. All rights reserved.",
+                "For my mother.",
+                "ONE",
+                "The Beginning",
+                "The morning sun rose over the mountains.",
+                "TWO",
+                "The Road",
+                "The trail led down to the valley.",
+            ):
+                if line.startswith(("©", "For my", "ONE", "TWO")):
+                    raw_doc.add_page_break()
+                raw_doc.add_paragraph(line)
+            raw_doc.save(raw_source)
+            page.locator("#browse").set_input_files(raw_source)
+            button("Continue").click()
+            expect(page.locator("h1")).to_contain_text("at a glance", timeout=20000)
+            expect(page.locator("main")).to_contain_text("Chapters")
+            expect(page.locator(".facts details")).to_have_count(0)
+            shot("structure")
+            button("Continue").click()
+            page.locator("input[value=apply_template]").check()
+            page.locator("input[value=classic]").check()
+            button("Continue").click()
+            expect(page.locator("input[name=title]")).to_have_value("THE LAST HORIZON")
+            expect(page.locator("input[name=author]")).to_have_value("Emily Carter")
+            expect(page.locator("form input[type=checkbox]")).to_have_count(0)
+            expect(page.locator("form details")).to_have_count(0)
+            button("Continue").click()
+            button("Convert to EPUB").click()
+            expect(button("Download EPUB")).to_be_visible(timeout=30000)
+            report = json.loads(download("Download QA report"))
+            assert report["sections"] == 5
+            assert report["options"]["autoRepair"] is True
+            assert report["elementCounts"]["dedication"] == 1
+            assert report["wordLayout"]["manualBreaks"] == 4
+            assert report["sha256"] == sha256(download("Download EPUB")).hexdigest()
+            button("Delete files").click()
+            expect(button("Select file")).to_be_enabled()
             page.set_viewport_size({"width": 390, "height": 844})
             expect(page.locator(".mobile-step")).to_be_hidden()
             page.locator(".drop").evaluate(
@@ -221,6 +268,7 @@ def main():
                             "capability outage and recovery",
                             "dismiss errors and restore focus",
                             "file-specific guidance",
+                            "unlabeled Word structure and preset conversion",
                             "file picker",
                             "drop",
                             "disabled layout",

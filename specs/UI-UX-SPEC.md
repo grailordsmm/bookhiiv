@@ -4,18 +4,21 @@ Keep the workspace on /. Omit the header and favicon for now. Place the drop zon
 
 ## Six steps
 
+Run structure analysis and safe repair on the server. Keep confidence, region counts, source paths and role overrides out of the author workflow. Explain material limitations in plain language.
+
+
 Keep the BookHiiv format icons, dashed upload area, file limits, privacy notice and three feature descriptions. Apply Graphik, gray backgrounds, red actions and responsive spacing from the [merge tool reference](https://www.ilovepdf.com/merge_pdf) to the existing components. Selecting a file opens the six-step panel with the filename, size and supported conversions. Continue starts the upload. Capabilities determine the actual formats and limit. Word accepts a replacement cover with a local preview. Extracted cover images are unavailable in this profile. Each route has one supported TOC policy and EPUB output. Upload progress is measured in bytes. Worker stages use an indeterminate progress indicator.
 
 | Step | Visible information and actions |
 |---|---|
 | Upload | Drag or browse. List enabled extensions, size limit, privacy and deletion time before selection. Show filename, size, progress, remove and retry. Explain locked or unsupported files. |
-| Analyze | Start on upload success. Show real stages, source type, styling consistency, counts for words, chapters and images, TOC, detected layout, scan status, warnings and recommendation with reasons. Use “Unknown” for unavailable counts. |
+| Analyze | Show the file type, available word, chapter, page and image counts, and one recommendation with a brief reason. Explain temporary DOC normalization. |
 | Format | Ask “How would you like your eBook formatted?” Present Apply a template, Preserve formatting and Preserve layout with reflow or fixed-layout implications. Explain disabled choices. Show Classic, Modern and Elegant samples only for templates. Label the recommendation and allow override. Native EPUB repair retains the original layout. |
-| Configure | Prefill editable title, author and language. Offer publisher, ISBN, extracted cover preview or replacement, automatic or existing TOC where supported, safe repair on by default, EPUB and eligible KFX or both. Explain that KFX builds from EPUB. Resolve flagged choices here with source context. |
-| Convert | Summarize selections, then start explicitly. Stream the current stage and measured progress. Offer cancel. Reconnect to the same job. On review, return to the affected control with previous selections intact. |
+| Configure | Prefill editable title, author and language for new books. Offer optional publisher, ISBN and supported cover upload. Use the automatic output settings without a review checkbox. |
+| Convert | Summarize selections and start explicitly. Stream progress, allow cancellation and reconnect to the same job. Block unsafe output with an actionable explanation. |
 | Download | Show validation status, detected and repaired counts, unresolved warnings, chapter and image counts, size and expiry. Open isolated epub.js preview with TOC, narrow and wide views and source comparison where feasible. Offer separate file and report downloads, Adjust formatting, Delete files and Convert another. |
 
-Keep the preview available before downloading. Show optional output failure alongside the successful EPUB. A blocking failure shows the failed stage, plain-language cause, available report and next action. Never display an old result as the current attempt. Start over clears local state and requests cleanup.
+Keep the preview available before downloading. A blocking failure shows the failed stage, plain-language cause, available report and next action. Never display an old result as the current attempt. Start over clears local state and requests cleanup.
 
 ## Interaction requirements
 

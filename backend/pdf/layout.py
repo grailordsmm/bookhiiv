@@ -18,6 +18,7 @@ class Word:
     size: float
     font: str = ""
     confidence: float | None = None
+    raised: bool = False
 
 
 @dataclass
@@ -56,36 +57,62 @@ class Line:
         return self.words[0].confidence is not None
 
 
-def native(page):
+def native(page, fonts, height, number):
     words = []
-    for w in page.dedupe_chars().extract_words(extra_attrs=["fontname", "size"]):
+    for cell in page.word_cells:
+        rect = cell.rect
         if (
-            not w["upright"]
-            or w["direction"] != "ltr"
-            or "\ufffd" in w["text"]
-            or "(cid:" in w["text"]
+            cell.text_direction.value != "left_to_right"
+            or abs(rect.r_y1 - rect.r_y0) > 0.1
+            or rect.r_x1 <= rect.r_x0
+            or "\ufffd" in cell.text
+            or "(cid:" in cell.text
         ):
             raise ValueError(
-                f"Review page {page.page_number} encoding or direction. Use fixed layout."
+                f"Review page {number} encoding or direction. Use fixed layout."
             )
+        box = rect.to_bounding_box().to_top_left_origin(page_height=height)
+        font = fonts.get(cell.font_key)
+        name = (
+            str(font.get_object().get("/BaseFont", cell.font_name))
+            if font
+            else cell.font_name
+        )
         words.append(
-            Word(
-                w["text"],
-                w["x0"],
-                w["top"],
-                w["x1"],
-                w["bottom"],
-                w["size"],
-                w["fontname"],
-            )
+            Word(cell.text, box.l, box.t, box.r, box.b, box.height, name.lstrip("/"))
         )
     return words
 
 
 def lines(words, number):
     rows = []
-    for word in sorted(words, key=lambda w: (w.bottom, w.left)):
-        if not rows or abs(rows[-1][0].bottom - word.bottom) > max(2, word.size * 0.32):
+    # Raised ordinals sit above the baseline. Anchor them to the adjacent
+    # number before grouping rows, without changing their physical bounds.
+    baseline = {}
+    by_edge = sorted(words, key=lambda w: w.right)
+    for word in words:
+        if word.confidence is None and word.text.lower() in {"st", "nd", "rd", "th"}:
+            for base in by_edge:
+                if base.right > word.left + 1:
+                    break
+                if (
+                    base.text[-1:].isdigit()
+                    and word.left - base.right < 1.5
+                    and word.size < base.size * 0.8
+                    and abs(word.top - base.top) < base.size * 0.25
+                    and word.bottom < base.bottom
+                ):
+                    word.raised = True
+                    baseline[id(word)] = base.bottom
+                    break
+
+    def bottom(w):
+        return baseline.get(id(w), w.bottom)
+
+    for word in sorted(words, key=lambda w: (bottom(w), w.left)):
+        if not rows or abs(bottom(rows[-1][0]) - bottom(word)) > max(
+            2, word.size * 0.32
+        ):
             rows.append([])
         rows[-1].append(word)
     result = []
@@ -157,7 +184,12 @@ def margin_key(line, height):
     if not edge:
         return None
     value = line.text.strip().casefold()
-    if re.fullmatch(r"(?:page\s*)?\d+", value):
+    folio = r"(?:\d+|[ivxlcdm]+)"
+    if "|" in value:
+        parts = [v.strip() for v in value.split("|")]
+        if len(parts) == 2 and any(re.fullmatch(folio, v) for v in parts):
+            value = "|".join("#folio" if re.fullmatch(folio, v) else v for v in parts)
+    if re.fullmatch(r"(?:page\s*)?" + folio, value):
         value = "#folio"
     return edge, value
 
@@ -174,7 +206,18 @@ def heading(line, body_size):
     )
 
 
-def continuation(a, b):
+def continuation(a, b, measure=None):
+    # In justified print prose a short line with room for the next word is
+    # evidence of a paragraph end, even where the leading stays constant.
+    if (
+        measure
+        and not a.column
+        and not a.ocr
+        and abs(a.left - b.left) < 2
+        and measure - (a.right - a.left)
+        > max(a.size, b.words[0].right - b.words[0].left + a.size * 0.35)
+    ):
+        return False
     return (
         a.column == b.column
         and a.ocr == b.ocr
@@ -195,9 +238,13 @@ def runs(group):
                 marks.append("bold")
             if re.search("italic|oblique", word.font, re.IGNORECASE):
                 marks.append("italic")
+            if word.raised:
+                marks.append("superscript")
             space = (
                 " "
-                if spans and (prev is None or word.left - prev.right > word.size * 0.08)
+                if spans
+                and not word.raised
+                and (prev is None or word.left - prev.right > word.size * 0.08)
                 else ""
             )
             if spans and spans[-1].marks == marks:
@@ -206,3 +253,32 @@ def runs(group):
                 spans.append(Run(text=space + word.text, marks=marks))
             prev = word
     return spans
+
+
+def opening_lines(body, width, height):
+    """A centered display heading separated from the first body paragraph."""
+    group = []
+    for line in body[:5]:
+        if line.asset or line.ocr or abs(line.left + line.right - width) > width * 0.09:
+            break
+        if not group and not height * 0.1 < line.top < height * 0.45:
+            break
+        if group and line.top - group[-1].bottom > 4 * line.size:
+            break
+        if not (
+            re.fullmatch(
+                r"(?:part|chapter)\s+(?:\d+|[ivxlcdm]+)|introduction|prologue|epilogue",
+                line.text,
+                re.IGNORECASE,
+            )
+            or "bold" in line.words[0].font.lower()
+        ):
+            break
+        group.append(line)
+    if (
+        group
+        and len(group) < len(body)
+        and body[len(group)].top - group[-1].bottom < group[-1].size
+    ):
+        return []
+    return group

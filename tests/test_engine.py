@@ -83,3 +83,74 @@ def test_validate(manuscript, tmp_path):
     assert report["epubcheck"] == "passed"
     with pytest.raises(FileExistsError):
         convert(extract(manuscript, language="en"), "classic", output)
+
+
+@pytest.mark.parametrize(
+    "mode,font,title,heading,leading,indent,gap,align,top,bottom",
+    [
+        ("classic", "Georgia", 2.2, 1.8, 1.5, 1.2, 0, "center", 3, 2),
+        ("modern", "Arial", 2.4, 1.8, 1.6, 0, 0.8, "left", 1, 1),
+        ("elegant", "Garamond", 2.5, 2, 1.5, 1.2, 0, "center", 3.5, 2),
+    ],
+)
+def test_word_preset(
+    tmp_path, mode, font, title, heading, leading, indent, gap, align, top, bottom
+):
+    from docx.enum.style import WD_STYLE_TYPE
+
+    doc = Document()
+    doc.add_heading("The Harbour", 0)
+    doc.styles.add_style("Dedication", WD_STYLE_TYPE.PARAGRAPH)
+    doc.add_paragraph("For May", "Dedication")
+    doc.add_heading("The Window", 1)
+    doc.add_paragraph("First line.")
+    doc.add_paragraph("Second line.")
+    doc.add_paragraph("* * *")
+    doc.add_paragraph("Next scene.")
+    source = tmp_path / "source.docx"
+    doc.save(source)
+    book = extract(source, title="The Harbour", author="May", language="en")
+    output = tmp_path / "book.epub"
+    build(book, mode, output)
+    compare(book, output, mode)
+    with ZipFile(output) as archive:
+        for name in ("book.css", "c1.xhtml", "c2.xhtml"):
+            (tmp_path / name).write_bytes(archive.read("EPUB/" + name))
+    if not os.getenv("CHROMIUM_PATH"):
+        pytest.skip("Set CHROMIUM_PATH for rendered preset checks")
+    from playwright.sync_api import sync_playwright
+
+    with sync_playwright() as pw:
+        browser = pw.chromium.launch(executable_path=os.environ["CHROMIUM_PATH"])
+        page = browser.new_page(viewport={"width": 390, "height": 700})
+
+        def size(selector, prop):
+            return page.locator(selector).evaluate(
+                "(el, prop) => parseFloat(getComputedStyle(el)[prop])", prop
+            )
+
+        page.goto((tmp_path / "c1.xhtml").as_uri())
+        assert size(".book-title", "fontSize") == pytest.approx(16 * title)
+        assert (
+            page.locator(".dedication").evaluate("el => getComputedStyle(el).fontStyle")
+            == "italic"
+        )
+        page.goto((tmp_path / "c2.xhtml").as_uri())
+        assert (
+            page.locator("body")
+            .evaluate("el => getComputedStyle(el).fontFamily")
+            .startswith(font)
+        )
+        assert (
+            page.locator("h1").evaluate("el => getComputedStyle(el).textAlign") == align
+        )
+        assert size("h1", "fontSize") == pytest.approx(16 * heading)
+        assert size("h1", "marginTop") == pytest.approx(16 * heading * top)
+        assert size("h1", "marginBottom") == pytest.approx(16 * heading * bottom)
+        assert size("h1 + p", "lineHeight") == pytest.approx(16 * leading)
+        assert size("h1 + p", "textIndent") == size(".scene + p", "textIndent") == 0
+        assert size(".paragraph + .paragraph", "textIndent") == pytest.approx(
+            16 * indent
+        )
+        assert size("h1 + p", "marginBottom") == pytest.approx(16 * gap)
+        browser.close()

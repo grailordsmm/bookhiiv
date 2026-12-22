@@ -1,4 +1,4 @@
-"""Read-only PDFium source and bounded page rendering."""
+"""Read-only Docling source and bounded page rendering."""
 
 from contextlib import contextmanager
 from hashlib import sha256
@@ -6,9 +6,85 @@ from io import BytesIO
 from math import ceil, isfinite
 from pathlib import Path
 
-import pypdfium2 as pdfium
+from docling_parse.pdf_parser import (
+    ContentConfig,
+    DecodeConfig,
+    DoclingThreadedPdfParser,
+    RenderConfig,
+    ThreadedPdfParserConfig,
+)
+from pypdf import PdfReader
+from pypdf.errors import PyPdfError
 
 from ..model import Metadata, Page, Source
+
+
+class Document:
+    """Preflight metadata and geometry before scheduling any Docling raster work."""
+
+    def __init__(self, raw):
+        self.raw = raw
+        self.reader = PdfReader(BytesIO(raw))
+        self.results = None
+        self.current = None
+        self.parser = None
+
+    def __len__(self):
+        return len(self.reader.pages)
+
+    def get_metadata_dict(self):
+        info = self.reader.metadata
+        return {"Title": info.title, "Author": info.author} if info else {}
+
+    def get_page_size(self, index):
+        page = self.reader.pages[index]
+        box = page.cropbox
+        size = float(box.width), float(box.height)
+        return size[::-1] if page.rotation % 180 else size
+
+    def close(self):
+        if self.parser:
+            self.parser.cancel(self.key)
+            if self.results:
+                self.results.close()
+            self.parser.unload(self.key)
+            self.parser = self.results = self.current = None
+
+    def page(self, index):
+        if self.current and self.current.page_number == index + 1:
+            return self.current
+        if self.current and self.current.page_number > index + 1:
+            self.close()
+        if not self.parser:
+            # The threaded parser rasterizes ahead of consumption. Limit that
+            # preview even on 5000 pt pages. Final renders have a separate cap.
+            preview = RenderConfig()
+            preview.scale = 0.5
+            config = ThreadedPdfParserConfig(
+                threads=1,
+                max_concurrent_results=1,
+                render_config=preview,
+                page_content_config=ContentConfig(include_bitmap_bytes=False),
+            )
+            parser = DoclingThreadedPdfParser(
+                config, decode_config=DecodeConfig(do_char_normalization=False)
+            )
+            self.key = parser.load(BytesIO(self.raw))
+            self.parser = parser
+            if parser.page_count(self.key) != len(self):
+                raise ValueError("Inconsistent PDF page inventory")
+            self.results = parser.iterate_results()
+        while not self.current or self.current.page_number < index + 1:
+            self.current = next(self.results, None)
+            if (
+                self.current is None
+                or not self.current.success
+                or not self.current.has_image
+            ):
+                raise ValueError("Docling could not decode PDF page")
+        if self.current.page_number != index + 1:
+            raise ValueError("Unexpected Docling page order")
+        return self.current
 
 
 @contextmanager
@@ -20,8 +96,9 @@ def open_pdf(path, *, language, title=None, author=None, publisher=None, isbn=No
     if not raw.startswith(b"%PDF-"):
         raise ValueError("Expected a PDF file")
     try:
-        with pdfium.PdfDocument(raw) as pdf:
-            if pdfium.raw.FPDF_GetSecurityHandlerRevision(pdf.raw) != -1:
+        pdf = Document(raw)
+        try:
+            if pdf.reader.is_encrypted:
                 raise ValueError("Supply an unlocked PDF")
             if not 1 <= len(pdf) <= 1000:
                 raise ValueError("Expected 1 to 1000 PDF pages")
@@ -50,7 +127,9 @@ def open_pdf(path, *, language, title=None, author=None, publisher=None, isbn=No
                 id="src" + sha256(raw).hexdigest(), format="pdf", pages=pages
             )
             yield pdf, raw, source, meta
-    except pdfium.PdfiumError as exc:
+        finally:
+            pdf.close()
+    except (PyPdfError, RuntimeError) as exc:
         raise ValueError("Cannot read PDF. Supply an intact, unlocked file.") from exc
 
 
@@ -58,15 +137,10 @@ def render(pdf, index, scale):
     w, h = pdf.get_page_size(index)
     if ceil(w * scale) * ceil(h * scale) > 24_000_000:
         raise ValueError(f"Page {index + 1} exceeds rendering budget")
-    page = pdf[index]
-    try:
-        bitmap = page.render(scale=scale)
-        try:
-            return bitmap.to_pil().copy()
-        finally:
-            bitmap.close()
-    finally:
-        page.close()
+    result = pdf.page(index)
+    if abs(result.page_width - w) > 1 or abs(result.page_height - h) > 1:
+        raise ValueError("Inconsistent PDF rendering geometry")
+    return result.get_image(scale=scale)
 
 
 def png(image):

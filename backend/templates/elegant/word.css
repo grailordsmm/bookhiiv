@@ -1,0 +1,58 @@
+body { font-family: Garamond, Georgia, serif; line-height: 1.5; text-align: justify; }
+.book-title,.subtitle,.byline,.publisher,.dedication,.part-title,.chapter-number,.chapter-title,.chapter-subtitle { text-align: center; }
+.book-title { font-size: 2.5em; }
+h1,.chapter-title { font-size: 2em; margin: 3.5em 0 2em; font-weight: bold; text-align: center; }
+.chapter-subtitle { font-style: italic; }
+.paragraph { margin: 0; }
+.paragraph + .paragraph { text-indent: 1.2em; }
+li .paragraph,td .paragraph,th .paragraph { text-indent: 0; }
+.quote,h3 { font-style: italic; }
+.chapter-title { font-variant: small-caps; letter-spacing: .08em; }
+.half-title { font-size: 1.75em; margin: 4em 0 2em; text-align: center; font-weight: bold; }
+.subtitle { font-size: 1.35em; margin: 0 0 1.6em; text-align: center; }
+.byline { font-size: 1.2em; margin: 1.6em 0 .6em; text-align: center; }
+.publisher { font-size: 0.95em; margin: 2em 0 0; text-align: center; }
+.copyright { font-size: 0.85em; margin: 0 0 .6em; text-align: left; }
+.isbn { font-size: 0.85em; margin: .6em 0; text-align: left; overflow-wrap: anywhere; }
+.dedication { font-size: 1.1em; margin: 3em 8% 1em; text-align: center; }
+.epigraph { font-size: 1.05em; margin: 2em 10%; text-align: left; }
+.toc-entry { font-size: 1em; margin: 0 0 .5em; text-align: left; overflow-wrap: anywhere; }
+.existing-toc { font-size: 1.8em; margin: 3em 0 1.5em; text-align: center; font-weight: bold; break-after: avoid; }
+.foreword { font-size: 1.8em; margin: 3em 0 1.5em; text-align: center; font-weight: bold; break-after: avoid; }
+.preface { font-size: 1.8em; margin: 3em 0 1.5em; text-align: center; font-weight: bold; break-after: avoid; }
+.introduction { font-size: 1.8em; margin: 3em 0 1.5em; text-align: center; font-weight: bold; break-after: avoid; }
+.prologue { font-size: 1.8em; margin: 3em 0 1.5em; text-align: center; font-weight: bold; break-after: avoid; }
+.epilogue { font-size: 1.8em; margin: 3em 0 1.5em; text-align: center; font-weight: bold; break-after: avoid; }
+.afterword { font-size: 1.8em; margin: 3em 0 1.5em; text-align: center; font-weight: bold; break-after: avoid; }
+.acknowledgments { font-size: 1.8em; margin: 3em 0 1.5em; text-align: center; font-weight: bold; break-after: avoid; }
+.about-the-author { font-size: 1.8em; margin: 3em 0 1.5em; text-align: center; font-weight: bold; break-after: avoid; }
+.other-books { font-size: 1.8em; margin: 3em 0 1.5em; text-align: center; font-weight: bold; break-after: avoid; }
+.appendix { font-size: 1.8em; margin: 3em 0 1.5em; text-align: center; font-weight: bold; break-after: avoid; }
+.glossary { font-size: 1.8em; margin: 3em 0 1.5em; text-align: center; font-weight: bold; break-after: avoid; }
+.references { font-size: 1.8em; margin: 3em 0 1.5em; text-align: center; font-weight: bold; break-after: avoid; }
+.bibliography { font-size: 1.8em; margin: 3em 0 1.5em; text-align: center; font-weight: bold; break-after: avoid; }
+.index { font-size: 1.8em; margin: 3em 0 1.5em; text-align: center; font-weight: bold; break-after: avoid; }
+.author-contact { font-size: 1.8em; margin: 3em 0 1.5em; text-align: center; font-weight: bold; break-after: avoid; }
+.author-note { font-size: 1.8em; margin: 3em 0 1.5em; text-align: center; font-weight: bold; break-after: avoid; }
+.part-number { font-size: 1.3em; margin: 3em 0 .5em; text-align: center; break-after: avoid; }
+.part-title { font-size: 2.25em; margin: 3em 0 1.5em; text-align: center; }
+.part-number + .part-title { margin-top: 0; }
+.chapter-number { font-size: 1.2em; margin: 3.5em 0 .6em; text-align: center; }
+.chapter-subtitle { font-size: 1.2em; margin: 0 0 1.5em; text-align: center; break-after: avoid; }
+.section-title { font-size: 1.5em; margin: 1.6em 0 .6em; text-align: left; }
+.subheading { font-size: 1.25em; margin: 1.25em 0 .5em; text-align: left; font-weight: bold; break-after: avoid; }
+.opening-paragraph { font-size: 1em; margin: 0; text-align: justify; text-indent: 0; }
+.body-paragraph { font-size: 1em; margin: 0; text-align: justify; text-indent: 1.2em; }
+.dialogue { font-size: 1em; margin: 0; text-align: justify; text-indent: 1.2em; }
+.quote { font-size: 0.95em; margin: 1.2em 8%; text-align: left; }
+.scene { font-size: 1.1em; margin: 1.6em auto; text-align: center; }
+.verse { font-size: 1em; margin: 1em 6%; text-align: left; }
+.caption { font-size: 0.95em; margin: .4em 0 1em; text-align: center; }
+.list { font-size: 1em; margin: 1em 0; text-align: left; padding-left: 1.6em; }
+.table { font-size: 0.95em; margin: 1em 0; text-align: left; border-collapse: collapse; overflow-wrap: anywhere; }
+.footnotes { font-size: 0.9em; margin: .8em 0; text-align: left; line-height: 1.35; }
+.endnotes { font-size: 0.9em; margin: 1em 0; text-align: left; line-height: 1.4; }
+h1.endnotes { font-size: 1.8em; text-align: center; }
+p.author-contact { font-size: 1em; text-align: left; font-weight: normal; margin: .6em 0; overflow-wrap: anywhere; }
+p.list { margin: 0 0 .4em; text-indent: -1em; }
+p.table { margin: 0 0 .3em; }

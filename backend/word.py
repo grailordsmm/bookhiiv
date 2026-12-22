@@ -9,7 +9,9 @@ from tempfile import TemporaryDirectory
 from zipfile import BadZipFile, ZipFile
 
 from docx import Document
-from docx.oxml import parse_xml
+from docx.enum.section import WD_SECTION
+from docx.enum.text import WD_BREAK
+from docx.oxml import OxmlElement, parse_xml
 from docx.oxml.ns import qn
 from docx.table import Table
 from docx.text.paragraph import Paragraph
@@ -17,12 +19,23 @@ from docx.text.run import Run as WordRun
 from lxml import etree as ET
 from PIL import Image
 
-from .model import Asset, Block, Book, Cell, Metadata, Node, Run, Section, Source, Style
-
-CHAPTER = re.compile(
-    r"chapter\s+(?:\d+|[ivxlcdm]+|one|two|three|four|five|six|seven|eight|nine|ten)(?:\b.*)?",
-    re.IGNORECASE,
+from .model import (
+    Asset,
+    Block,
+    Book,
+    Cell,
+    Metadata,
+    Node,
+    Run,
+    Section,
+    Source,
+    Style,
+    WordLayout,
 )
+from .word_chapters import NUMBER, combine_headings
+from .word_layout import cached_contents, inspect_margins, positioned, section_settings
+
+CHAPTER = re.compile(NUMBER.pattern + r"(?:\b.*)?", re.IGNORECASE)
 
 
 def preflight(path):
@@ -50,13 +63,7 @@ def preflight(path):
                 ):
                     raise ValueError("Unsafe archive member")
                 names.add(name)
-                if name.startswith(
-                    (
-                        "word/header",
-                        "word/footer",
-                        "word/comments",
-                    )
-                ) or name.lower().endswith(".bin"):
+                if name.startswith("word/comments") or name.lower().endswith(".bin"):
                     raise ValueError(f"Review unsupported part {name}")
                 if name.endswith((".xml", ".rels")):
                     root = ET.fromstring(
@@ -112,6 +119,7 @@ def paragraph_style(p):
         sourceName=p.style.name,
         alignment=align.name.lower() if align is not None else None,
         indentPt=pt("first_line_indent"),
+        leftIndentPt=pt("left_indent"),
         beforePt=pt("space_before"),
         afterPt=pt("space_after"),
         lineHeight=line if isinstance(line, float) else None,
@@ -162,14 +170,52 @@ def normalize(path, directory):
     doc.core_properties.author = source.get("author", "")
     doc.core_properties.title = source.get("title", "")
     styles = {s.name.lower(): s.name for s in doc.styles if s.type == 1}
+    section = None
     for node in source:
+        if node.tag == "section":
+            section = (
+                doc.sections[0]
+                if section is None
+                else doc.add_section(WD_SECTION(int(node.get("start"))))
+            )
+            section.different_first_page_header_footer = node.get("first") == "true"
+            props = section._sectPr
+            for name in ("pgNumType", "vAlign"):
+                for old in props.findall(qn("w:" + name)):
+                    props.remove(old)
+            number = OxmlElement("w:pgNumType")
+            fmt = {
+                "0": "decimal",
+                "1": "upperRoman",
+                "2": "lowerRoman",
+                "3": "upperLetter",
+                "4": "lowerLetter",
+            }.get(node.get("format"))
+            if fmt:
+                number.set(qn("w:fmt"), fmt)
+            if node.get("restart"):
+                number.set(qn("w:start"), node.get("restart"))
+            props.append(number)
+            align = OxmlElement("w:vAlign")
+            align.set(
+                qn("w:val"),
+                {"0": "top", "1": "center", "2": "both", "3": "bottom"}.get(
+                    node.get("vertical"), "top"
+                ),
+            )
+            props.append(align)
+            continue
         p = doc.add_paragraph(style=styles.get(node.get("style", "").lower(), "Normal"))
         fmt = p.paragraph_format
+        fmt.page_break_before = node.get("pageBefore") == "true"
         fmt.first_line_indent = Pt(int(node.get("indent")) / 20)
         fmt.space_before = Pt(int(node.get("before")) / 20)
         fmt.space_after = Pt(int(node.get("after")) / 20)
         p.alignment = int(node.get("align"))
         for child in node:
+            if child.tag == "page":
+                p.add_run().add_break(WD_BREAK.PAGE)
+                continue
             run = p.add_run(child.text)
             for key in ["bold", "italic", "underline"]:
                 setattr(run, key, child.get(key) == "true")
@@ -179,7 +225,7 @@ def normalize(path, directory):
                 run.font.size = Pt(int(child.get("size")) / 2)
     dest = Path(directory) / "prose.docx"
     doc.save(dest)
-    return dest
+    return dest, source.attrib
 
 
 def extract(
@@ -194,8 +240,9 @@ def extract(
             ):
                 raise ValueError("Expected a legacy Word binary")
         with TemporaryDirectory() as temp:
+            normalized, attrs = normalize(path, temp)
             book = extract(
-                normalize(path, temp),
+                normalized,
                 language=language,
                 title=title,
                 author=author,
@@ -204,12 +251,24 @@ def extract(
                 isbn=isbn,
             )
         book.source = Source(
-            format="doc", id="src" + sha256(path.read_bytes()).hexdigest()
+            wordLayout=book.source.wordLayout,
+            format="doc",
+            id="src" + sha256(path.read_bytes()).hexdigest(),
         )
         for obj in [*book.chapters(), *book.blocks(), *book.assets]:
             obj.sourceRef = "normalized/" + obj.sourceRef
         from .model import WarningItem
 
+        if attrs.get("margins") == "true":
+            book.source.wordLayout.legacyMargins = True
+            book.source.wordLayout.pageFields += int(attrs.get("fields", "0"))
+            book.warnings.append(
+                WarningItem(
+                    code="print_margins",
+                    sourceRef=book.source.id,
+                    message="Print headers and footers are excluded from reflow. Check their contents.",
+                )
+            )
         book.warnings.append(
             WarningItem(
                 code="normalized",
@@ -220,6 +279,7 @@ def extract(
         return book
     preflight(path)
     doc = Document(path)
+    saved_toc = cached_contents(doc)
     check_children(doc.element.body, "p sectPr tbl")
     meta = Metadata(
         title=title or doc.core_properties.title or None,
@@ -229,10 +289,20 @@ def extract(
         isbn=isbn,
     )
     sections, styles, toc, warnings = [], {}, [], []
+    if saved_toc:
+        warnings.append(
+            {
+                "code": "saved_toc",
+                "sourceRef": "word/document.xml",
+                "message": "Review the saved contents page. Printed page numbers can change in reflow.",
+            }
+        )
     assets, files = [], {}
     anchors = {}
     notes = {}
+    layout = WordLayout(sections=section_settings(doc))
     with ZipFile(path) as z:
+        inspect_margins(z, layout, warnings)
         for kind in ["footnote", "endnote"]:
             name = f"word/{kind}s.xml"
             if name in z.namelist():
@@ -309,7 +379,14 @@ def extract(
             )
         match = re.fullmatch(r"Heading ([1-6])", style_name, re.IGNORECASE)
         level = int(match[1]) if match and text and not role else None
-        if not level and not role and len(text) < 100 and CHAPTER.fullmatch(text):
+        if (
+            not level
+            and not role
+            and p._p not in saved_toc
+            and len(text) < 100
+            and CHAPTER.fullmatch(text)
+            and not re.search(r"(?:\t|\.{2,}|…+)\s*\d+$", text)
+        ):
             level = 1
             warnings.append(
                 {
@@ -417,7 +494,7 @@ def extract(
         if doc.element.body.xpath(".//w:numPr")
         else None
     )
-    for i, obj in enumerate(doc.iter_inner_content(), 1):
+    for i, (obj, position) in enumerate(positioned(doc, layout, ancestry, first), 1):
         ordered = None
         if isinstance(obj, Table):
             rows = []
@@ -454,6 +531,7 @@ def extract(
             )
         else:
             block = paragraph(obj)
+            position.contentsEntry = obj._p in saved_toc
             if styles[f"s{index}"].sourceName.startswith(
                 ("List Bullet", "List Number")
             ):
@@ -475,6 +553,7 @@ def extract(
                     if not fmts or fmts[0] not in ("bullet", "decimal"):
                         raise ValueError("Review unsupported list format")
                     ordered = fmts[0] == "decimal"
+        block.wordPosition = position
         if not sections or block.level == 1:
             sections.append(
                 Section(
@@ -506,6 +585,7 @@ def extract(
                 dest.append(
                     Block(
                         id=f"list{i}",
+                        wordPosition=position,
                         sourceRef=block.sourceRef,
                         type="list",
                         items=[[block]],
@@ -548,7 +628,9 @@ def extract(
     if not sections:
         raise ValueError("No manuscript text")
     book = Book(
-        source=Source(id="src" + sha256(path.read_bytes()).hexdigest()),
+        source=Source(
+            wordLayout=layout, id="src" + sha256(path.read_bytes()).hexdigest()
+        ),
         metadata=meta,
         styles=styles,
         sections=sections,
@@ -556,6 +638,7 @@ def extract(
         warnings=warnings,
         assets=assets,
     )
+    combine_headings(book)
     book._files = files
     if not any(r.text and r.text.strip() for b in book.blocks() for r in b.runs):
         raise ValueError("No manuscript text")

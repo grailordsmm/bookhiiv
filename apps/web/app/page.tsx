@@ -26,7 +26,7 @@ const descriptions: Record<string, string> = {
   apply_template:
     "Restyle the book with a reflowable design that adapts to the reader’s screen.",
   preserve_formatting:
-    "Retain supported styles and emphasis. Line and page breaks may change.",
+    "Keep your headings, spacing and emphasis. Page breaks may shift on different screens.",
   preserve_layout:
     "Keep the page layout. Fixed PDF pages become images without searchable text.",
 };
@@ -55,25 +55,13 @@ function AnalysisStep({ w }: { w: Workspace }) {
       <div className="split facts">
         <dl>
           {Object.entries({
-            Source: a.format.toUpperCase(),
-            Words: counts.words,
-            "Chapters or sections": counts.sections,
-            Images: counts.images,
-            Contents:
-              a.toc === "preserve"
-                ? "Existing"
-                : counts.toc != null
-                  ? counts.toc + " entries"
-                  : "Automatic",
-            Formatting: a.styling || "Unknown",
-            Layout: a.modes.includes("preserve_layout")
-              ? a.modes.length > 1
-                ? "Fixed or reflowable"
-                : "Fixed"
-              : "Reflowable",
-            ...(a.format === "pdf"
-              ? { Pages: counts.pages, "OCR pages": a.ocrPages?.length }
+            File: a.format.toUpperCase(),
+            ...(counts.words != null
+              ? { Words: counts.words.toLocaleString("en-US") }
               : {}),
+            ...(counts.chapters ? { Chapters: counts.chapters } : {}),
+            ...(counts.pages ? { Pages: counts.pages } : {}),
+            ...(counts.images ? { Images: counts.images } : {}),
           }).map(([k, v]) => (
             <div key={k}>
               <dt>{k}</dt>
@@ -85,15 +73,17 @@ function AnalysisStep({ w }: { w: Workspace }) {
           <h3>Recommended</h3>
           <h2>{labels[a.recommendedMode]}</h2>
           <p>{a.reason}</p>
-          {a.warnings.length > 0 && (
-            <details open>
-              <summary>{a.warnings.length} items to review</summary>
-              {a.warnings.map((warn, i) => (
-                <p key={i}>
-                  {warn.sourceRef} {warn.message}
-                </p>
-              ))}
-            </details>
+          {a.format === "doc" && (
+            <p>
+              We converted your Word file to DOCX automatically. Your original
+              file is unchanged.
+            </p>
+          )}
+          {a.warnings.some((item) => item.code === "print_margins") && (
+            <p>Printed headers and footers won’t appear in the eBook.</p>
+          )}
+          {a.warnings.some((item) => item.code === "saved_toc") && (
+            <p>Printed page numbers may change on different screens.</p>
           )}
         </aside>
       </div>
@@ -200,7 +190,7 @@ function Configure({ w }: { w: Workspace }) {
       }}
     >
       <h1 tabIndex={-1}>Configure your eBook</h1>
-      <div className="split config">
+      <div className={a.cover ? "split config" : "config"}>
         <div>
           <h3>Book details</h3>
           {!s.metadata && <p>Existing EPUB metadata is preserved.</p>}
@@ -239,23 +229,10 @@ function Configure({ w }: { w: Workspace }) {
           ))}
         </div>
         <div>
-          <h3>Output settings</h3>
-          <p>
-            EPUB ·{" "}
-            {a.toc === "auto"
-              ? "Automatic table of contents"
-              : "Preserve table of contents"}
-          </p>
-          <label>
-            <input
-              type="checkbox"
-              checked={s.autoRepair}
-              onChange={(e) => w.change({ autoRepair: e.target.checked })}
-            />{" "}
-            Automatically repair safe issues
-          </label>
           {a.cover && (
             <>
+              <h3>Book cover</h3>
+              <p>Add a JPG or PNG up to 10 MB.</p>
               <label>
                 Cover image (optional)
                 <input
@@ -292,36 +269,6 @@ function Configure({ w }: { w: Workspace }) {
               )}
             </>
           )}
-          {a.reviewItems.length > 0 && (
-            <>
-              <h3>Review before converting</h3>
-              {a.warnings.map((v, i) => (
-                <p key={i} className="note">
-                  {v.sourceRef} {v.message}
-                </p>
-              ))}
-            </>
-          )}
-          {a.reviewItems.map((i) => (
-            <label key={i.issueId}>
-              <input
-                type="checkbox"
-                required
-                checked={s.decisions.some((d) => d.issueId === i.issueId)}
-                onChange={(e) =>
-                  w.change({
-                    decisions: e.target.checked
-                      ? [
-                          ...s.decisions,
-                          { issueId: i.issueId, optionId: i.options[0] },
-                        ]
-                      : s.decisions.filter((d) => d.issueId !== i.issueId),
-                  })
-                }
-              />{" "}
-              {i.message}
-            </label>
-          ))}
         </div>
       </div>
       <div className="actions">
@@ -447,12 +394,6 @@ function WorkspaceBody({ w }: { w: Workspace }) {
         <p>
           {info.format.toUpperCase()} → EPUB · {labels[s.mode]}{" "}
           {s.mode === "apply_template" && "(" + s.template + ")"}
-        </p>
-        <p>
-          Safe repair {s.autoRepair ? "on" : "off"} ·{" "}
-          {info.toc === "auto"
-            ? "Automatic contents"
-            : "Keep existing contents"}
         </p>
         {job.state === "ready" && (
           <p>The new revision replaces the current download.</p>

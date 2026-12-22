@@ -44,6 +44,8 @@ The assisted EPUB passed EPUBCheck 5.4.0 with no messages. This small controlled
 
 ## Phase 8 · PDF
 
+**Docling migration.** The timings and visual review below describe the previous engine. The current fixed-page tests compare decoded PNGs to Docling renders. In a separate offline run on the synthetic novel and columns PDFs, Docling 2.159.1 with Heron recognized all three chapter headings but interleaved the first two rows of the columns fixture. The optional review reported disagreement and retained the geometry-based sequence. This comparison does not qualify arbitrary reading order, tables or real manuscripts.
+
 On 2026-12-21 the [qualification runner](../examples/qualify_pdf.py) generated five synthetic books. All passed EPUBCheck 5.4.0 with zero messages. Chromium followed all eight navigation links. Timings include validation and represent one local run per file.
 
 | Input | Output | Seconds | Checked |
@@ -54,7 +56,7 @@ On 2026-12-21 the [qualification runner](../examples/qualify_pdf.py) generated f
 | Columns | Reflow | 4.56 | Left column followed by right column |
 | Illustrated | Fixed | 4.88 | Portrait 840 × 1120 and landscape 1120 × 840 CSS pixels |
 
-Reflow stayed within 390 and 768 px viewports. Fixed pages filled their declared viewports. [PDF tests](../tests/test_pdf.py) also compare decoded images against PDFium renders for illustrated and mixed PDFs, verify that fixed layout skips OCR, and check complete and partial scan text layers for duplication. See the [setup and commands](../README.md#pdf-to-epub-3). Regeneration writes PDFs, EPUBs, screenshots and reports.json under out/pdf/qualification.
+Reflow stayed within 390 and 768 px viewports. Fixed pages filled their declared viewports. [PDF tests](../tests/test_pdf.py) originally compared decoded images against PDFium renders for illustrated and mixed PDFs. They also verify that fixed layout skips OCR and check complete and partial scan text layers for duplication. See the [setup and commands](../README.md#pdf-to-epub-3). Regeneration writes PDFs, EPUBs, screenshots and reports.json under out/pdf/qualification.
 
 ### Limits
 
@@ -63,52 +65,9 @@ Reflow stayed within 390 and 768 px viewports. Fixed pages filled their declared
 - Pages without native words and image regions covering at least 12% of a page are OCR candidates. Existing words are masked on overlapping full-page scans. Small scans amid text can remain images, and OCR can omit artwork or misread words. Check every OCR region against the source, especially reported locations scoring below 80. Supply alternate local language data through BOOKHIIV_TESSDATA. Only English data was tested.
 - [Fixed layout](../backend/pdf/fixed.py) embeds one PNG per page at two pixels per PDF point. It preserves appearance at that resolution and loses searchable text, links and semantic reading order. Verify accessibility and reader compatibility before distribution.
 
-## Phase 9 — IDML and INDD
+## Phase 9 (retired)
 
-On 2026-12-21 the [local adapter](../backend/idml.py) qualified for structured IDML reflow. The [synthetic archive](../examples/idml_sample.py) lists story B before A and a continuation before its head. The independent [test inventory](../tests/test_idml.py) expects two pages, three text frames in two threads, two headings, two paragraphs, two italic spans and one original 600 × 240 PNG. The continuation starts at (210, 30) pt and measures 160 × 200 pt. A second test moves it above the head without changing thread order. The text includes an ampersand and accented characters.
-
-| Design | EPUBCheck 5.4.0 | Chromium TOC targets | Original PNG |
-|---|---|---|---|
-| Preserve | Pass, zero messages | 2/2 | Byte identical |
-| Classic | Pass, zero messages | 2/2 | Byte identical |
-
-Run `python -m examples.qualify_idml` with the [QA setup](../README.md#verify). The runner checks rendered text, emphasis, image decoding and horizontal fit at 390 and 768 px. It regenerates the synthetic input, both EPUBs, first-chapter screenshots and reports.json under out/idml/qualification. The sample declares Harbour Serif to exercise a font fallback warning. Missing font status and inherited marks have separate tests.
-
-### Supported profile and limits
-
-- Trusted local archives up to 50 MB. Restrict XML parsing, archive expansion and paths. Validate story ownership, previous and next references, single-page spread dimensions and nonoverlapping rectangular frame bounds. Report the chain and geometry separately because story XML does not provide a verified division into lines per frame.
-- Whole stories and independent images are ordered by page and then top to bottom, left to right. Review reading order, overset text and image position against the original. Heading 1 starts a section. Named Heading 1 through 6 styles, basic emphasis, size, alignment and family hints are supported. Fonts are never embedded.
-- Only relative Links/ references to in-archive static PNG, JPEG or GIF originals are supported. Preserve original bytes without crops or effects. Missing or external links stop conversion. Missing alternative text and unavailable fonts produce review warnings.
-- Multi-page spreads, overlapping frames, rotation, populated master frames, tables, anchored artwork and other complex content require review or an InDesign export. Fixed IDML output stays disabled. This evidence covers a hand-built package only. It does not establish round-trip compatibility with Adobe exports, visual parity, hardware reader support or production readiness.
-
-### Native INDD worker assessment
-
-The local Windows host has InDesign desktop 21.4.1 and a registered InDesign.Application.2026 COM class. No dedicated InDesign Server worker was identified in the checked Adobe installation or on PATH. Desktop presence does not establish unattended automation rights, isolation or reliability. No Adobe application was launched and no native export was tested. Keep INDD disabled until a separately approved environment demonstrates licensed operation, representative reflow and fixed exports, validation, timeout recovery and cleanup. The CLI rejects INDD before ZIP parsing and directs users to export IDML or EPUB.
-
-## Phase 10 — KFX
-
-On 2026-12-21 the [local runner](../examples/qualify_kfx.py) generated the following synthetic examples on Windows with Python 3.12. EPUBCheck 5.4.0 passed all three primary EPUBs with zero messages. All three retained their checked SHA-256 after the optional step.
-
-| Input | Secondary output | Independent decode |
-|---|---|---|
-| The Lantern, DOCX to Classic EPUB 3 | lantern.kfx, 3,648 bytes | 2 chapter targets, 6 blocks, italics and supplied publisher matched |
-| The Sounding Line, PDF reflow to Classic EPUB 3 | novel.kfx, 4,707 bytes | 3 chapter targets, 12 blocks, bold and italics matched. Publisher remained absent |
-| Illustrated PDF, fixed EPUB 3 | No KFX, partial result | Unsupported layout rejected before generation. EPUB retained |
-
-[Setup and command](../README.md#optional-local-kfx) regenerate the EPUBs, KFX files and reports.json in out/kfx/qualification. The reports include per-output outcomes, counts and hashes. The [tests](../tests/test_kfx.py) also inject unavailable and failing workers, timeout, bad container, unreadable decode, changed text, marks or navigation and destination conflicts.
-
-### Compatibility and validation
-
-- The opt-in english-prose-v1 profile accepts BookHiiv-generated, checked Classic reflowable EPUB 3 with language en, a single title and creator, optional publisher, 1–100 flat chapters, each with a matching first heading and at least one paragraph. Restrict inline semantics to whole-block bold and italic. Use only authorized, unencrypted material.
-- Native packages, fixed pages, other designs, ISBN metadata, illustrations, covers, fonts, tables, lists, notes, links, mixed inline emphasis and nested navigation fall outside this profile. Failure affects only KFX. The primary EPUB remains the authoritative edition.
-- [Verification](../backend/kfx.py) compares the reader's reconstructed spine with the checked source, including ordered text per block, supported emphasis, navigation labels and targets, title, creator, language and publisher. Each subprocess has a 60-second timeout. KFX uses its own identifiers and typography. Source CSS, exact page numbers and semantic heading markup are outside the comparison.
-- This is a software round trip. The reader and generator share some code ancestry. No Kindle hardware, Amazon upload, bookstore acceptance, visual parity or public worker deployment was tested. The standalone generator uses the pinned project's OEB adapter. Requalify before changing tools or broadening the profile.
-
-### Tools and rights
-
-[Installer](../tools/install_kfx.py) uses [kfxgen 5.25.0](https://github.com/jloutsch/kfxgen/tree/840c5901fd96a7e83e53864caee8fea4df827e91) and [KFX Input 2.36.0](https://www.mobileread.com/forums/showthread.php?t=291290) from the [calibre index](https://plugins.calibre-ebook.com/). The reader ZIP is pinned by SHA-256 in the installer. Both declare GPLv3. The generator's [NOTICE](https://github.com/jloutsch/kfxgen/blob/840c5901fd96a7e83e53864caee8fea4df827e91/NOTICE) identifies the subset of John Howell's library it uses. Standalone dependencies are [pinned separately](../tools/requirements-kfx.txt). The run used neither Kindle Previewer nor Calibre KFX Output.
-
-The [GPLv3 terms](https://choosealicense.com/licenses/gpl-v3/) permit local execution. The test used synthetic manuscripts and kept tool copies local. This review covers that use only. Before distributing a worker or enabling public service, review integration and distribution obligations, corresponding source, notices, bundled dependencies and rights to the supplied content. No Amazon software redistribution or provider authorization is assumed. Keep the public route disabled.
+The earlier IDML prototype was removed. Historical results below predate this change. Both IDML and INDD are unsupported.
 
 ## Phase 11 — Backend orchestration
 
@@ -123,7 +82,7 @@ On 2026-12-21 the local backend passed 14 service tests in a full run of 124 pas
 | Expiry and privacy | Advanced the stored deadline during active work. The owner received 410 and the attempt was purged. Tested cross-session denial, stale ticket rejection, damaged checkpoint rejection, preview filtering and orphan cleanup after removing the Redis job record. |
 | Transport | The [HTTPS run](../examples/qualify_jobs.py) used a temporary certificate, Uvicorn, RQ and Redis. The 1,961-byte EPUB passed EPUBCheck without messages. Its download hash matched the report. Session deletion left no job files. Regeneration writes out/jobs-qualification/report.json. |
 
-The local profile accepts trusted samples with explicit development admission. It does not provide a public Turnstile gate, OS-level isolation, a production reverse proxy or deployment approval. External AI, INDD and KFX are disabled in the service. KFX remains a separate local CLI option. Native preview omits source CSS and active content. The tests exercised forced deadline and lease expiry without waiting an hour. They do not establish load capacity, hardware reader compatibility or the browser journey.
+The local profile accepts trusted samples with explicit development admission. It does not provide a public Turnstile gate, OS-level isolation, a production reverse proxy or deployment approval. External AI remains disabled. Both local and staging conversions produce EPUB only. Native preview omits source CSS and active content. The tests exercised forced deadline and lease expiry without waiting an hour. They do not establish load capacity, hardware reader compatibility or the browser journey.
 
 ## Phase 12 — Frontend
 
@@ -187,3 +146,31 @@ A separate sequential probe reproduced the delay at 430.141 seconds. Copying the
 All six batches finished faster. Five individual jobs took longer, including the EPUB 3 repair and large EPUB. Scheduling order differed between concurrent submissions. Peak sampled batch memory increased 20.35%. This measurement excludes preflight helpers. Some independent browser tests overlapped startup. One run per configuration cannot isolate the cause of every timing difference or establish sustained capacity.
 
 The web exercise passed at 390 and 1440 pixels with two verified revisions, a simulated capabilities outage, retry, dismissible input errors, keyboard navigation and expiry cleanup. A separate 320-pixel check covered EPUB selection, guidance, overflow and focus on removal. The initial 404 was the automatic favicon request. After the load test, local and staging servers were updated to return 204 for that request. The web rerun and gateway regression passed. The intentional outage and interrupted event stream generated network errors and Windows connection resets. No uncaught page exceptions were reported.
+
+## Phase 17 · Word pagination and structure
+
+Local verification used [synthetic DOCX and binary DOC samples](../tests/test_word_layout.py). Apache POI read the stored DOC fixture with headless Java. Tests read file records directly without invoking an office application or querying a printer.
+
+- Classic produced five spine entries for the title page, copyright page, dedication, opening chapter and epilogue. A break within the chapter kept its prose in that chapter. Both inputs retained Roman and decimal numbering evidence and a restart at one.
+- Preserve formatting kept the original single spine entry with five CSS break markers. Both modes passed EPUBCheck on both formats. A separate Modern and Elegant run checked the five navigation labels, spine length, EPUBCheck and unchanged source hashes for each format.
+- The static web build and TypeScript check passed. The [Chromium journey](../examples/qualify_web.py) at 390 and 1440 pixels included analysis of an unlabeled DOCX, five regions, the dedication in region three, four manual breaks in the report and an EPUB hash check. The deliberate outage and dropped event stream produced network errors during recovery testing.
+
+These heuristics use saved layout evidence and English text patterns. Automatic page wraps depend on rendering, and missing pagination cannot be recovered exactly. Binary DOC browser upload, physical readers and a representative collection of author manuscripts remain outside this check.
+
+The complete local regression run passed all 146 tests with EPUBCheck, POI, Redis and Caddy available. Ruff and git diff --check passed. Phase 18 remains pending.
+
+## Phase 18 · Word element coverage
+
+The local full suite passed all 151 tests collected at launch. After adding two more cases for typed patterns and ordinary prose and extending rendered checks, the focused engine and Word run passed all 36 tests. These runs overlap. Ruff, git diff --check, the web build and TypeScript passed.
+
+The [synthetic inventory](../tests/test_word_elements.py) exercised all 42 categories in DOCX, counting lists and tables together. Each preset passed EPUBCheck and showed the expected CSS classes. Headless Chromium checked chapter and subtitle sizing, captions, opening and body indents and overflow at 390 pixels. The browser journey passed at 390 and 1440 pixels with opening-paragraph counts. The separate reader exercise verified navigation with EbookLib and Chromium and regenerated the three preset samples. The web and engine preview hashes match their respective samples.
+
+The DOC tests cover binary prose and pagination. Complex binary objects still require a DOCX export. Typed notes and tab-separated rows receive styling without synthetic links or structural conversion. Saved TOC fields are read from cached text only. Unknown or unfinished fields require review. English inference can misclassify ambiguous lines. No physical reader or representative author corpus was used.
+
+## Phases 19 and 20 · Confidence and editable Word structure
+
+Local verification used the [confidence and correction tests](../tests/test_word_review.py) and the [web journey](../examples/qualify_web.py). The production web build, TypeScript, Ruff and whitespace checks passed. Chromium at 390 and 1440 pixels exercised the review panel with filtering, search, paging, reset, Back navigation and a downloaded QA report. The simulated service outage and event interruption produced expected network errors.
+
+A separate export exercise applied a dedication-to-body correction to synthetic DOC and DOCX files with Classic, Modern and Elegant. All six EPUBs passed EPUBCheck. Each retained the original line once, omitted the dedication navigation entry and used the confirmed title and author. The baseline model remained unchanged. Confidence describes the evidence available to the local rules. Accuracy on author manuscripts and physical readers has not been measured.
+
+The full local regression suite passed all 156 tests with EPUBCheck, POI, Redis, Caddy and Chromium enabled.

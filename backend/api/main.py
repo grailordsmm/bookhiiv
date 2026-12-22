@@ -41,7 +41,6 @@ FORMATS = {
     "docx": b"PK\x03\x04",
     "doc": bytes.fromhex("d0cf11e0a1b11ae1"),
     "epub": b"PK\x03\x04",
-    "idml": b"PK\x03\x04",
     "pdf": b"%PDF-",
 }
 MIMES = {
@@ -49,7 +48,6 @@ MIMES = {
     "doc": "application/msword",
     "epub": "application/epub+zip",
     "pdf": "application/pdf",
-    "idml": "application/vnd.adobe.indesign-idml-package",
 }
 Id = Annotated[str, Field(pattern="^[a-f0-9]{48}$")]
 Text = Annotated[str, Field(min_length=1, max_length=300)]
@@ -87,12 +85,13 @@ class Config(Job):
     coverId: Id | None = None
     toc: Literal["auto", "preserve"] = "auto"
     autoRepair: bool = True
-    outputs: list[Literal["epub", "kfx"]] = Field(min_length=1, max_length=2)
+    outputs: list[Literal["epub"]] = Field(min_length=1, max_length=1)
+    wordOverrides: dict[Text, Text] = Field(default_factory=dict, max_length=1000)
     decisions: list[Decision] = Field(default_factory=list, max_length=20)
 
 
 class Ticket(Revision):
-    kind: Literal["epub", "report", "kfx"]
+    kind: Literal["epub", "report"]
 
 
 @app.exception_handler(Problem)
@@ -435,6 +434,19 @@ def configuration(j, body):
     info = facts(j)
     decisions = {d.issueId: d.optionId for d in body.decisions}
     issues = info["reviewItems"]
+    if body.wordOverrides:
+        allowed = {r["id"] for r in info.get("wordReview", []) if r["editable"]}
+        check(
+            j["format"] in ("doc", "docx")
+            and body.mode == TEMPLATE
+            and all(
+                k in allowed and v in info.get("wordRoles", [])
+                for k, v in body.wordOverrides.items()
+            ),
+            422,
+            "word_review",
+            "Use the offered Word elements and a template.",
+        )
     check(
         body.mode in info["modes"]
         and (
@@ -622,7 +634,7 @@ def ticket(request: Request, key: Id, body: Ticket):
 
 
 @app.get("/api/download/{key}")
-def download(request: Request, key: Id, kind: Literal["epub", "report", "kfx"]):
+def download(request: Request, key: Id, kind: Literal["epub", "report"]):
     with store.lock(key):
         j = authorized(request, key)
         auth = request.headers.get("authorization", "")

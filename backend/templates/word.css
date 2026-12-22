@@ -1,0 +1,28 @@
+body { font-size: 1em; }
+p { font-size: 1em; orphans: 2; widows: 2; }
+h1,h2,h3,h4,h5,h6,.book-title,.chapter-title,.chapter-number,.section-title,.part-title {
+  break-after: avoid; page-break-after: avoid; line-height: 1.2; overflow-wrap: break-word;
+}
+.book-title { font-weight: bold; margin: 2em 0 .45em; }
+.subtitle { font-size: 1.3em; margin: 0 0 1.6em; }
+.byline { font-size: 1.15em; margin: 1.6em 0 .6em; }
+.publisher { font-size: .95em; margin: 2em 0 0; }
+.copyright { font-size: .85em; text-align: left; line-height: 1.35; margin: 0 0 .6em; }
+.dedication { font-style: italic; margin: 3em 8% 1em; }
+.epigraph { font-style: italic; margin: 2em 10%; text-align: left; }
+.part-title { font-size: 2em; margin: 3em 0 1.5em; }
+.chapter-number { font-size: 1.1em; margin: 2em 0 .6em; }
+.chapter-number + .chapter-title { margin-top: 0; break-before: avoid; page-break-before: avoid; }
+.chapter-subtitle { font-size: 1.15em; margin: 0 0 1.5em; }
+h2,.section-title { font-size: 1.4em; font-weight: bold; margin: 1.6em 0 .6em; }
+h3 { font-size: 1.2em; margin: 1.25em 0 .5em; }
+h4,h5,h6 { font-size: 1em; margin: 1em 0 .4em; }
+h2,h3,h4,h5,h6,.section-title { text-align: left; }
+p { text-indent: 0; }
+.scene { margin: 1.6em auto; text-align: center; }
+.quote { margin: 1.2em 8%; text-indent: 0; font-size: .95em; }
+.caption { margin: .4em 0 1em; font-size: .9em; }
+.note { margin: .8em 0; line-height: 1.35; }
+.verse { margin: 0 0 .6em; text-align: left; }
+li p, td p, th p { margin: 0; text-align: left; }
+.image { text-align: center; margin: 1em 0 .4em; }

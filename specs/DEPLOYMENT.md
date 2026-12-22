@@ -4,7 +4,7 @@ Initial sizing hypothesis from the planning discussion is one Ubuntu LTS VPS wit
 
 ## Compose topology
 
-Expose only Caddy through Cloudflare over HTTPS. Route /api to FastAPI with streaming responses and appropriate idle timeouts for SSE. Route the rest to Next.js. Keep Redis, RQ workers, optional AI service and cleanup scheduler private. Separate standard and heavy queues. Provision Adobe and Kindle workers independently only after qualification. Keep disabled services out of the default deployment.
+Expose only Caddy through Cloudflare over HTTPS. Route /api to FastAPI with streaming responses and appropriate idle timeouts for SSE. Route the rest to Next.js. Keep Redis, RQ workers, optional AI service and cleanup scheduler private. Separate standard and heavy queues. Keep disabled services out of the default deployment.
 
 Configure public origin, trusted proxy settings, private Redis address, scratch volume, session and ticket secrets, Turnstile keys, retention, upload and expansion bounds, queue capacity, process budgets, repair cap and feature flags. Configure provider credentials and usage caps only in the AI service. Keep secrets outside source and client bundles. Align ingress limits with [admission rules](SECURITY.md), allowing multipart overhead.
 

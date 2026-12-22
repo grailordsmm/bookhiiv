@@ -16,11 +16,10 @@ export function Formats({ staging = false }: { staging?: boolean }) {
       {[
         [staging ? "DOCX" : "DOC", "W", "#2366e6"],
         ["PDF", "PDF", "#ee344b"],
-        ["IDML", "Id", "#8b0042"],
         ["EPUB", "", "#75b32e"],
       ]
-        .filter((_, i) => !staging || i === 0 || i === 3)
-        .map(([name, letter, color], i) => (
+        .filter(([name]) => !staging || name !== "PDF")
+        .map(([name, letter, color]) => (
           <div className="formatPair" key={name}>
             {name === "EPUB" && <ArrowRight size={42} strokeWidth={1.7} />}
             <div>
@@ -39,8 +38,8 @@ export function Formats({ staging = false }: { staging?: boolean }) {
                   <text
                     x="27"
                     y="41"
-                    fill={i === 2 ? "#ff77b6" : "white"}
-                    fontSize={i === 1 ? 17 : 26}
+                    fill="white"
+                    fontSize={name === "PDF" ? 17 : 26}
                     fontWeight="800"
                     textAnchor="middle"
                   >
@@ -116,7 +115,7 @@ export function Features() {
     [
       Zap,
       "No account needed",
-      "Upload your manuscript and review its chapters.",
+      "Upload your manuscript for an automatic check.",
     ],
     [
       Layers,
@@ -149,7 +148,7 @@ export function Supported({ file }: { file: File }) {
   const steps = native
     ? [
         "Check the existing EPUB",
-        "Review any issues before repair",
+        "We fix safe issues automatically",
         "Keep the original layout and styles",
       ]
     : [
@@ -188,10 +187,6 @@ export function Details({ caps }: { caps: Caps | null }) {
               "Reflow text or preserve pages as images. Review reading order and any text recognized from scans.",
             ],
             [
-              "IDML",
-              "Convert structured stories with packaged images. For INDD, export IDML or EPUB from InDesign first.",
-            ],
-            [
               "EPUB",
               "Check your book and repair supported issues while keeping its layout and EPUB version.",
             ],
@@ -208,7 +203,7 @@ export function Details({ caps }: { caps: Caps | null }) {
         </dl>
         <h2>How it works</h2>
         <p>
-          Select your manuscript and review its structure. Choose how to format
+          Select your manuscript for an automatic check. Choose how to format
           it, confirm the book details, then convert. Preview the checked EPUB
           and download it with its report.
         </p>

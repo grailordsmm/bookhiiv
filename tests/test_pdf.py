@@ -215,6 +215,7 @@ def test_pdf_cli(layout, name, tmp_path, corpus, capsys, monkeypatch):
     monkeypatch.setattr("sys.argv", args)
     main()
     result = json.loads(capsys.readouterr().out)
+    assert result.get("analysis", result)["pdfEngine"] == "docling-parse"
     assert result["layout"] == layout and result["epubcheck"] == "passed"
     assert result["checks"][-1]["messages"] == []
     assert dest.exists()
@@ -235,3 +236,246 @@ def test_partial_layer(corpus):
     book, stats = read(path)
     assert texts(book) == ["Existing text is here.", "Another sentence remains."]
     assert stats["ocrPages"] == [1] and stats["ocrWords"] == 3
+
+
+def test_layout_review_preserves_inventory(corpus, monkeypatch):
+    monkeypatch.setenv("BOOKHIIV_DOCLING_ARTIFACTS", "local")
+    monkeypatch.setattr("backend.pdf.review.check_order", lambda *_: "disagreement")
+    book, stats = read(corpus / "columns.pdf")
+    assert stats["layoutReview"] == [{"page": 1, "status": "disagreement"}]
+    assert any(w.code == "layout_review" for w in book.warnings)
+    assert texts(book)[0] == "Left passage one. Left passage two. Left passage three."
+
+
+def test_locked_pdf_rejected(corpus, tmp_path):
+    from pypdf import PdfWriter
+
+    locked = tmp_path / "locked.pdf"
+    writer = PdfWriter(clone_from=corpus / "novel.pdf")
+    writer.encrypt("test")
+    writer.write(locked)
+    with pytest.raises(ValueError, match="unlocked"):
+        read(locked)
+
+
+def test_print_openers_and_repeated_folios(tmp_path):
+    path = tmp_path / "print.pdf"
+    c = canvas(path)
+    c.drawImage(ImageReader(Image.new("RGB", (50, 80), "navy")), 0, 0, 420, 560)
+    c.showPage()
+    c.showPage()
+    for i in range(6):
+        c.setFont("Helvetica", 9)
+        c.drawString(42, 530, f"{i + 1} | Writer" if i % 2 else f"Title | {i + 1}")
+        c.setFont("Helvetica-Oblique", 13)
+        c.drawCentredString(210, 450, f"Chapter {i + 1}")
+        c.setFont("Helvetica-Bold", 12)
+        c.drawCentredString(210, 416, "The Crossing")
+        c.setFont("Helvetica", 13)
+        c.drawString(40, 350, "The river was quiet.")
+        c.line(40, 300, 200, 300)
+        c.showPage()
+    c.save()
+    original, stats = read(path)
+    assert len(stats["runningMatter"]) == 6
+    assert "Title | 1" in texts(original)
+    book, stats = read(path, remove_running=True)
+    assert stats["blankPages"] == [2]
+    assert book.metadata.coverAssetId == book.assets[0].id
+    assert book.assets[-1].decorative
+    assert [node.label for node in book.toc] == ["Cover"] + [
+        f"Chapter {i + 1} The Crossing" for i in range(6)
+    ]
+    assert texts(book).count("The river was quiet.") == 6
+    assert not any("|" in text for text in texts(book))
+
+
+def test_raised_ordinal(tmp_path):
+    path = tmp_path / "ordinal.pdf"
+    c = canvas(path)
+    c.setFont("Helvetica", 14)
+    c.drawString(35, 320, "The 21")
+    end = 35 + c.stringWidth("The 21", "Helvetica", 14)
+    c.setFont("Helvetica", 8)
+    c.drawString(end, 325, "st")
+    c.setFont("Helvetica", 14)
+    c.drawString(end + 10, 320, "century")
+    c.save()
+    book, _ = read(path)
+    assert texts(book) == ["The 21st century"]
+    assert any(
+        r.text == "st" and "superscript" in r.marks
+        for b in book.blocks()
+        for r in b.runs
+    )
+
+
+def test_reduced_fixed_resolution(corpus, tmp_path):
+    dest = tmp_path / "small.epub"
+    with open_pdf(corpus / "novel.pdf", language="en") as (pdf, _, src, meta):
+        frames = build_fixed(pdf, meta, dest, dpi=108)
+        assert len(frames) == len(src.pages)
+        assert (frames[0].width, frames[0].height) == (630, 840)
+        verify_fixed(dest, frames)
+        with pytest.raises(ValueError, match="resolution"):
+            build_fixed(pdf, meta, tmp_path / "invalid.epub", dpi=0)
+
+
+def test_justified_print_paragraph_break():
+    from backend.pdf.layout import Line, continuation
+
+    a = Line(1, [Word("Heading", 40, 100, 116, 113, 13, "Helvetica-Bold")])
+    b = Line(1, [Word("Opening", 40, 115, 90, 128, 13)])
+    assert continuation(a, b)
+    assert not continuation(a, b, 324)
+    a.words[0].right = 364
+    assert continuation(a, b, 324)
+
+
+def test_title_art_and_imprint(tmp_path):
+    path = tmp_path / "front.pdf"
+    c = canvas(path)
+    for x in range(110, 300, 10):
+        c.rect(x, 430, 4, 24, stroke=0, fill=1)
+    c.drawCentredString(210, 350, "A subtitle")
+    c.showPage()
+    c.drawString(40, 250, "Copyright 2026")
+    c.drawString(40, 220, "Edition")
+    c.drawString(240, 220, "Digital")
+    c.save()
+    book, _ = read(path)
+    assert [n.label for n in book.toc] == ["Title page", "Copyright"]
+    assert len(book.assets) == 1
+    assert texts(book) == ["", "A subtitle", "Copyright 2026", "Edition Digital"]
+    assert any(w.code == "title_art" for w in book.warnings)
+
+
+def test_read_only_spine_audit(corpus, tmp_path):
+    from backend.epub import build
+    from examples.audit_outputs import compare_spines
+
+    book, _ = read(corpus / "novel.pdf", remove_running=True)
+    original = tmp_path / "original.epub"
+    candidate = tmp_path / "candidate.epub"
+    build(book, "classic", original)
+    before = original.read_bytes()
+    book.sections[-1].blocks[-1].runs[0].text = "Changed passage"
+    build(book, "modern", candidate)
+    rows = compare_spines(original, candidate)
+    assert [row["normalizedMatch"] for row in rows] == [True, True, False]
+    assert "Changed passage" not in json.dumps(rows)
+    assert original.read_bytes() == before
+
+
+def test_illustrated_opener_and_ruled_folios(tmp_path, monkeypatch):
+    from backend.epub import build, compare
+
+    monkeypatch.setattr(reflow, "recognize", forbid)
+    source = tmp_path / "illustrated.pdf"
+    c = canvas(source)
+    c.setFont("Helvetica", 24)
+    c.drawCentredString(210, 480, "A STORY")
+    c.drawImage(ImageReader(Image.new("RGB", (300, 260), "navy")), 60, 160, 300, 260)
+    c.showPage()
+    for n in range(2, 5):
+        c.drawString(35, 530, str(n))
+        c.drawCentredString(210, 530, "Running title")
+        c.line(35, 525, 385, 525)
+        c.drawString(35, 485, "An ordinary paragraph.")
+        c.showPage()
+    c.save()
+    intact, _ = read(source)
+    assert sum("Running title" in t for t in texts(intact)) == 3
+    book, report = read(source, remove_running=True)
+    assert texts(book) == ["A STORY", ""] + ["An ordinary paragraph."] * 3
+    assert len(book.assets) == 1 and not report["ocrPages"]
+    path = tmp_path / "story.epub"
+    build(book, "preserve", path)
+    compare(book, path, "preserve")
+    with ZipFile(path) as z:
+        body = ET.fromstring(z.read("EPUB/c1.xhtml")).find("{*}body")
+        assert body[0].get("class") == "chapter-title heading"
+        assert body[0].get("id") == book.toc[0].target
+        assert all("id" not in el.attrib for el in body[1:])
+        assert len({el.get("class") for el in body[2:]}) == 1
+        assert b"overflow-wrap:anywhere" in z.read("EPUB/book.css")
+
+
+def test_quote_restoration_requires_matching_context():
+    words = [Word("It's", 0, 0, 20, 10, 10), Word("late.", 25, 0, 40, 10, 10)]
+    reflow.restore_quotes(words, "It\u2019s early.")
+    assert words[0].text == "It's"
+    reflow.restore_quotes(words, "It\u2019s late.")
+    assert words[0].text == "It\u2019s"
+
+
+def test_publication_rows_and_edition_cells(tmp_path):
+    from backend.epub import EP, build, compare
+
+    path = tmp_path / "edition.pdf"
+    c = canvas(path)
+    for y, line in [
+        (480, "The Lighthouse"),
+        (466, "Copyright 2026 by A Writer"),
+        (440, "Website: www. example.org"),
+        (426, "Email: press@example.org"),
+        (390, "ISBN-13: 978-0-306-40615-7 [Print]"),
+        (376, "978-0-306-40616-4 [Digital]"),
+        (340, "Rev. date: May 2026"),
+    ]:
+        c.drawString(35, y, line)
+    c.save()
+    book, _ = read(path)
+    target = tmp_path / "editions.epub"
+    build(book, "preserve", target)
+    compare(book, target, "preserve")
+    with ZipFile(target) as z:
+        body = ET.fromstring(z.read("EPUB/c1.xhtml")).find("{*}body")
+        assert body.get(f"{{{EP}}}type") == "copyright-page"
+        assert len(body.findall(".//{*}br")) == 2
+        assert "www.example.org" in "".join(body.itertext())
+        rows = body.findall("./{*}table/{*}tr")
+        assert [["".join(c.itertext()) for c in row] for row in rows] == [
+            ["ISBN-13:", "978-0-306-40615-7", "[Print]"],
+            ["", "978-0-306-40616-4", "[Digital]"],
+        ]
+        assert body[-1].get("class") == "revision paragraph"
+        opf = ET.fromstring(z.read("EPUB/content.opf"))
+        assert opf.get("version") == "3.0"
+        assert opf.find(".//{*}identifier").get("id") == opf.get("unique-identifier")
+        assert opf.find(".//{*}meta[@property='dcterms:modified']") is not None
+
+
+def test_preserve_first_line_inset(tmp_path):
+    from backend.epub import css
+
+    path = tmp_path / "inset.pdf"
+    c = canvas(path)
+    c.drawString(
+        52, 480, "The first line starts well inside the left margin of this page"
+    )
+    c.drawString(35, 466, "and the continuation returns to the normal left edge.")
+    c.save()
+    book, _ = read(path)
+    assert book.sections[0].blocks[0].style == "indented"
+    assert "text-indent:1.5em" in css(book, "preserve")
+
+
+def test_preserve_title_lines_and_closing_rule(tmp_path):
+    path = tmp_path / "typography.pdf"
+    c = canvas(path)
+    for x in range(110, 300, 10):
+        c.rect(x, 430, 4, 24, stroke=0, fill=1)
+    c.drawCentredString(210, 390, "The first line")
+    c.drawCentredString(210, 375, "and the second")
+    c.drawCentredString(210, 215, "The Writer")
+    c.showPage()
+    c.setFont("Helvetica", 22)
+    c.drawCentredString(210, 460, "Chapter 1")
+    c.setFont("Helvetica", 12)
+    c.drawString(35, 345, "The last paragraph before a closing ornament.")
+    c.line(120, 315, 300, 315)
+    c.save()
+    book, _ = read(path)
+    assert texts(book)[1:3] == ["The first line and the second", "The Writer"]
+    assert [b.style for b in book.sections[-1].blocks[-2:]] == ["compact", "ornament"]

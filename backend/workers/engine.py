@@ -196,6 +196,7 @@ def analyze(src, work):
             try:
                 book, stats = extract_pdf(
                     src,
+                    extract_fonts=False,
                     title=title or "Untitled source",
                     author=author or "Unknown author",
                     language="en",
@@ -208,13 +209,6 @@ def analyze(src, work):
                         "message": "Reflow extraction needs review. Only fixed pages are available.",
                     }
                 )
-        elif fmt == "idml":
-            from ..idml import extract_idml
-
-            book, _ = extract_idml(
-                src, title="Untitled source", author="Unknown author", language="en"
-            )
-            book.metadata.title = book.metadata.author = None
         else:
             from ..word import extract
 
@@ -245,26 +239,47 @@ def analyze(src, work):
     if book:
         if fmt in ("doc", "docx"):
             from ..ai.engine import analyze as classify
+            from ..word_chapters import paginated_chapters, title_page_author
+            from ..word_layout import typography
+            from ..word_review import OPTIONS, confidence_counts
+            from ..word_structure import element_counts, prepare
 
+            rows = []
+            structured, detected = prepare(book, rows=rows)
+            info["wordReview"] = rows
+            info["wordRoles"] = OPTIONS
+            info["confidenceCounts"] = confidence_counts(rows)
+            info["metadata"].update(
+                title=structured.metadata.title,
+                author=title_page_author(book) or structured.metadata.author,
+            )
+            info["wordLayout"] = book.source.wordLayout.model_dump()
+            info["typography"] = typography(book)
+            info["regions"] = max(
+                (b.wordPosition.region for b in book.blocks() if b.wordPosition),
+                default=1,
+            )
+            info["presetSections"] = len(structured.sections)
+            info["detectedElements"] = detected
+            info["elementCounts"] = element_counts(structured)
             _, facts = classify(book)
             info["styling"] = facts["document"].replace("_", " ")
-            if facts["document"] == "formatted":
+            info["counts"]["chapters"] = sum(
+                s.role == "chapter" for s in structured.sections
+            )
+            info["reason"] = (
+                "A template gives your headings and paragraphs a consistent look."
+            )
+            if facts["document"] == "formatted" or paginated_chapters(book) >= 2:
                 info["modes"].reverse()
-                info["reason"] = "Preserve the detected Word structure and styles."
+                info["reason"] = (
+                    "Your chapter headings and formatting are already in place. We’ll keep them as the text adapts to each screen."
+                )
         baseline = work / "book.json"
         baseline.write_text(book.model_dump_json(), encoding="utf8")
         for key, data in book._files.items():
             (work / key).write_bytes(data)
         info["modelVersion"] = book.version
-    if fmt in ("pdf", "idml") or warnings:
-        info["reviewItems"] = [
-            {
-                "issueId": "source",
-                "options": ["acknowledge"],
-                "blocking": True,
-                "message": "Review source order, layout limitations and warnings before converting.",
-            }
-        ]
     info.update(recommendedMode=info["modes"][0], warnings=warnings)
     write(work / "analysis.json", info)
 
@@ -314,6 +329,11 @@ def convert(src, work, job):
                 for a in Book.model_validate_json(raw).assets
             },
         )
+        if cfg["mode"] == TEMPLATE and book.source.format in ("doc", "docx"):
+            opts.update(
+                word_overrides=cfg.get("wordOverrides", {}),
+                source_metadata=book.metadata,
+            )
         book.metadata = Metadata(
             **cfg["metadata"], coverAssetId=book.metadata.coverAssetId
         )
@@ -341,6 +361,12 @@ def convert(src, work, job):
         send("generating")
         mode = cfg["template"] or "preserve"
         generated_css = epub.css(book, mode)
+        if mode == "preserve" and book.source.format == "pdf":
+            from pypdf import PdfReader
+
+            from ..pdf.fonts import collect_fonts
+
+            collect_fonts(book, PdfReader(src))
         report = epub.convert(book, mode, output, **opts)
     (work / "preview.html").write_text(preview(output, generated_css), encoding="utf8")
     report.update(

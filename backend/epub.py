@@ -11,6 +11,7 @@ from zipfile import ZIP_DEFLATED, ZIP_STORED, ZipFile
 from lxml import etree as ET
 
 from .scratch import scratch
+from .word_structure import WORD_ROLES, element_counts, prepare
 
 X = "http://www.w3.org/1999/xhtml"
 OPF = "http://www.idpf.org/2007/opf"
@@ -28,6 +29,12 @@ MARK = {
 }
 
 
+def embedded_fonts(book, mode):
+    if mode != "preserve" or book.source.format != "pdf":
+        return {}
+    return {f.key: "font/" + f.key[-3:] for f in book.fonts if f.key}
+
+
 def css(book, mode):
     if mode not in MODES:
         raise ValueError("Unknown design")
@@ -41,6 +48,14 @@ def css(book, mode):
             rules += "\np.paragraph+p.paragraph{text-indent:1.25em}"
     else:
         rules = "p { margin:0; }"
+        resources = embedded_fonts(book, mode)
+        for face in book.fonts:
+            if face.key not in resources:
+                continue
+            if not re.fullmatch(r"[\w -]+", face.family):
+                raise ValueError("Invalid embedded font family")
+            slant = "italic" if face.italic else "normal"
+            rules += f'\n@font-face {{font-family:"{face.family}";font-style:{slant};font-weight:{face.weight};src:url("fonts/{face.key}")}}'
         for key, s in book.styles.items():
             values = []
             for name, v in [
@@ -51,15 +66,83 @@ def css(book, mode):
                 if v is not None:
                     values.append(f"{name}:{v / 12:g}em")
             if s.fontFamily and re.fullmatch(r"[\w -]+", s.fontFamily):
-                values.append(f'font-family:"{s.fontFamily}",serif')
+                fallback = (
+                    "sans-serif"
+                    if s.fontFamily
+                    in {"Montserrat", "HelveticaLT", "Oswald", "Helvetica", "Arial"}
+                    else "serif"
+                )
+                family = f'"{s.fontFamily}",{fallback}'
+                if book.source.format == "pdf":
+                    family = {
+                        "HelveticaLT": '"Helvetica LT Std Cond Blk","HelveticaLT",sans-serif',
+                        "Oswald": '"Oswald Light","Oswald",sans-serif',
+                        "Montserrat": '"Montserrat (TT)","Montserrat",sans-serif',
+                    }.get(s.fontFamily, family)
+                if any(
+                    f.key in resources and f.family == s.fontFamily for f in book.fonts
+                ):
+                    family = f'"{s.fontFamily}",{fallback}'
+                values.append("font-family:" + family)
             if s.sizePt:
                 values.append(f"font-size:{s.sizePt / 12:g}rem")
             if s.alignment:
                 values.append("text-align:" + s.alignment)
             if s.lineHeight:
                 values.append(f"line-height:{s.lineHeight:g}")
-            rules += f"\n.{key} {{" + ";".join(values) + "}"
+            if values:
+                rules += f"\n.{key} {{" + ";".join(values) + "}"
     rules += "\nbody{line-height:1.45; margin:5%} h1,h2,h3{line-height:1.2;overflow-wrap:break-word} img{max-width:100%;height:auto} table{border-collapse:collapse} td,th{border:1px solid;padding:.3em} .verse,.caption,.note,li p,td p{ text-indent:0 } .caption{text-align:center;font-style:italic} .note{font-size:.9em} .reference{vertical-align:super;font-size:.75em}"
+    if book.source.format == "pdf":
+        rules += """
+.section-label {display:block;font-size:.72em;font-weight:normal;margin-bottom:1.5em}
+.cover img,.title-art img,.illustration img,.ornament img {display:block;margin:0 auto;max-width:100%;height:auto}
+.cover img {max-height:95vh;width:auto}
+.title-art {padding:15% 0 1.2em}
+body .subtitle,body .byline {text-align:center;text-indent:0;margin:0;overflow-wrap:anywhere}
+body .byline {margin-top:4em;font-size:1.6em;letter-spacing:.08em}
+body p {word-wrap:break-word;overflow-wrap:break-word;overflow-wrap:anywhere}
+body.publication {margin:.5em;font:1em/1.25 "Times New Roman",serif;text-align:left}
+body.publication p {font:inherit;text-indent:0;margin:1em 0 0;white-space:normal}
+body.publication p:first-child {margin-top:0}
+body.publication p.revision {margin-top:3em}
+body.publication table.editions {margin-top:1em;width:100%;break-inside:avoid}
+body.publication .editions td {border:0;padding:0 .5em .25em 0;vertical-align:top;overflow-wrap:anywhere}
+body.publication .editions td:last-child {padding-right:0}
+body.publication .editions td p {margin:0}
+.illustration {margin:0 auto 1.2em;break-inside:avoid}
+.ornament {margin:1.5em auto}
+.division {page-break-before:always;text-align:center;margin:5em auto 2em}
+"""
+        if mode == "preserve":
+            rules += """
+body {margin:.5em;font-family:serif}
+body .prose,body .compact,body .indented {margin:0 0 1.167em;text-indent:0;orphans:2;widows:2;hyphens:none;white-space:normal}
+body .compact,body .indented {margin-bottom:0}
+body .indented {text-indent:1.5em}
+body h1 {text-align:center;margin:7.583rem auto 3em;font-size:1.167em;page-break-after:avoid;break-after:avoid;white-space:normal}
+body h1.chapter-title {font-size:2.083em;font-weight:normal;margin:3.583em auto 1.167em}
+body h1.section-title .section-label,body h1.part-title .section-label {font-weight:normal;font-size:1rem;line-height:1.2;margin-bottom:2.25em}
+body.part h1 {font-size:1.583em;margin-top:15rem;text-transform:uppercase}
+body.part h1 .section-label {font-size:1.5rem;text-transform:none}
+body .illustration {margin-bottom:1.167em}
+body .ornament {margin:0 auto 1.167em}
+body .illustration img {max-height:70vh;width:auto}
+body .title-art {padding:5em 0 .5em}
+body .subtitle {font-size:1.5em;line-height:1.2;font-weight:900;text-transform:uppercase}
+body .byline {font-size:2.083em;line-height:1.2;font-weight:300;letter-spacing:normal;margin-top:6.6em}
+body .subtitle + .byline {font-size:2.584em;font-weight:900;margin-top:4.35em}
+@media (max-height:32em) {
+ body h1,body.part h1,body h1.chapter-title,body .byline,body .subtitle + .byline {margin-top:1.5em}
+ body .title-art {padding-top:1em}
+}
+"""
+    if mode == "preserve" and book.source.wordLayout:
+        rules += "\nh1 + h1 {page-break-before:avoid;break-before:avoid}"
+        rules += "\n.word-break:not(:first-child) {page-break-before:always;break-before:page}"
+    if mode != "preserve" and book.source.format in ("doc", "docx"):
+        rules += "\n" + (directory.parent / "word.css").read_text(encoding="utf8")
+        rules += "\n" + (directory / "word.css").read_text(encoding="utf8")
     return (
         rules
         + "\np, h1, h2, h3, h4, h5, h6 { white-space:pre-wrap; }\np:empty { min-height:1em; }\n.scene { text-align:center; text-indent:0; }\n.caps { font-variant:small-caps; }"
@@ -98,21 +181,87 @@ def block_tag(b):
     )
 
 
-def chapter(section, label, lang, links, assets, returns):
+def anchors(book):
+    """Keep internal inventory IDs out of flat PDF prose unless referenced."""
+    if book.source.format != "pdf":
+        return None
+    ids = set()
+    nodes = list(book.toc)
+    while nodes:
+        node = nodes.pop()
+        ids.add(node.target)
+        nodes.extend(node.children)
+    for block in book.blocks():
+        if block.captionId:
+            ids.add(block.captionId)
+        for run in block.runs:
+            if run.target or run.noteId:
+                ids.add(run.target or run.noteId)
+    return ids
+
+
+def classes(block, pdf, styles):
+    role = block.wordRole or ("scene" if block.type == "sceneBreak" else block.type)
+    boundary = (
+        " word-break" if block.wordPosition and block.wordPosition.boundary else ""
+    )
+    if not block.style:
+        return role + boundary
+    if (
+        not pdf
+        and not block.wordRole
+        and block.type == "paragraph"
+        and block.style in styles
+    ):
+        name = styles[block.style].sourceName.strip().casefold()
+        role = WORD_ROLES.get(name, role)
+    base = block.style.rsplit("-", 1)
+    variant = base[0] + " " if pdf and len(base) == 2 and base[1].isdigit() else ""
+    return variant + block.style + " " + role + boundary
+
+
+def chapter(
+    section, label, lang, links, assets, returns, targets, styles, contents=None
+):
     html, body = page(label, lang)
 
+    if targets is None and section.blocks:
+        kind = {
+            "book-title": "titlepage",
+            "copyright": "copyright-page",
+            "dedication": "dedication",
+            "epigraph": "epigraph",
+        }.get(section.blocks[0].wordRole)
+        if kind:
+            body.set(f"{{{EP}}}type", kind)
+
+    if targets is not None and section.blocks:
+        first = section.blocks[0]
+        kind = {
+            "copyright": "copyright-page",
+            "cover": "cover",
+            "title-page": "titlepage",
+        }.get(first.id)
+        if kind == "copyright-page":
+            body.set("class", "publication")
+        if section.role == "part":
+            body.set("class", "part")
+        if not kind and first.level:
+            kind = section.role
+        if kind:
+            body.set(f"{{{EP}}}type", kind)
+
     def render(parent, b):
-        el = ET.SubElement(parent, NS + block_tag(b), id=b.id)
+        el = ET.SubElement(parent, NS + block_tag(b))
+        if targets is None or b.id in targets:
+            el.set("id", b.id)
         if b.captionId and links[b.captionId].split("#")[0] == section.id + ".xhtml":
             el.set("aria-describedby", b.captionId)
-        el.set(
-            "class",
-            (
-                (b.style or "") + " " + ("scene" if b.type == "sceneBreak" else b.type)
-            ).strip(),
-        )
+        el.set("class", classes(b, targets is not None, styles))
         if b.type == "note":
-            el.set(f"{{{EP}}}type", "footnote")
+            el.set(
+                f"{{{EP}}}type", "endnote" if b.wordRole == "endnotes" else "footnote"
+            )
         if b.assetId:
             a = assets[b.assetId]
             ET.SubElement(el, NS + "img", src=a.key, alt=a.alt or "")
@@ -145,9 +294,10 @@ def chapter(section, label, lang, links, assets, returns):
                     current.set("class", "reference")
                     current.set("id", "ref-" + run.noteId)
             if run.style:
-                current = ET.SubElement(
-                    current, NS + "span", attrib={"class": run.style}
-                )
+                style = run.style
+                if targets is not None and style.startswith("section-label-"):
+                    style = "section-label " + style
+                current = ET.SubElement(current, NS + "span", attrib={"class": style})
             for mark in run.marks:
                 current = ET.SubElement(current, NS + MARK[mark])
                 if mark == "smallCaps":
@@ -163,6 +313,16 @@ def chapter(section, label, lang, links, assets, returns):
 
     for block in section.blocks:
         render(body, block)
+        if contents and block.id in contents:
+            listing = ET.SubElement(body, NS + "ol", attrib={"class": "chapter-links"})
+            for entry in contents[block.id]:
+                li = ET.SubElement(listing, NS + "li")
+                ET.SubElement(li, NS + "a", href=links[entry.target]).text = entry.label
+    if targets is not None:
+        body.text = "\n  "
+        for child in body:
+            child.tail = "\n  "
+        body[-1].tail = "\n"
     return ET.tostring(html, encoding="utf-8")
 
 
@@ -210,6 +370,7 @@ def build(book, mode, path):
     if not all(x and x.strip() for x in (meta.title, meta.author, meta.language)):
         raise ValueError("Supply title, author and language")
     links = locations(book)
+    targets = anchors(book)
     assets = {a.id: a for a in book.assets}
     returns = {
         r.noteId: links[b.id].split("#")[0] + "#ref-" + r.noteId
@@ -226,6 +387,12 @@ def build(book, mode, path):
         write_container(z)
         z.writestr("EPUB/book.css", css(book, mode).encode())
 
+        for i, (key, mime) in enumerate(embedded_fonts(book, mode).items()):
+            data = book._files.get(key)
+            if not data or sha256(data).hexdigest() != key.split(".")[0]:
+                raise ValueError("Missing or modified font")
+            item(f"font{i}", "fonts/" + key, mime)
+            z.writestr("EPUB/fonts/" + key, data)
         seen = {}
         for a in assets.values():
             data = book._files.get(a.key)
@@ -245,6 +412,11 @@ def build(book, mode, path):
                     navigation(node.children, ET.SubElement(li, NS + "ol"))
 
         navigation(book.toc, ol)
+        contents = {}
+        if book.source.wordLayout:
+            from .word_chapters import empty_contents
+
+            contents = empty_contents(book)
         for section in book.chapters():
             href = section.id + ".xhtml"
             item(section.id, href)
@@ -255,7 +427,17 @@ def build(book, mode, path):
             )
             z.writestr(
                 "EPUB/" + href,
-                chapter(section, label, meta.language, links, assets, returns),
+                chapter(
+                    section,
+                    label,
+                    meta.language,
+                    links,
+                    assets,
+                    returns,
+                    targets,
+                    book.styles,
+                    contents,
+                ),
             )
         z.writestr("EPUB/nav.xhtml", ET.tostring(nav, encoding="utf-8"))
         z.writestr("EPUB/content.opf", ET.tostring(package, encoding="utf-8"))
@@ -280,6 +462,7 @@ def compare(book, path, mode=None):
     from itertools import zip_longest
 
     links = locations(book)
+    targets = anchors(book)
     assets = {a.id: a for a in book.assets}
 
     def toc(nodes):
@@ -297,6 +480,20 @@ def compare(book, path, mode=None):
             raise ValueError("Manifest mismatch")
         if spine != [s.id for s in book.chapters()]:
             raise ValueError("Spine mismatch")
+        if mode:
+            expected = embedded_fonts(book, mode)
+            declared = {
+                i.get("href"): i.get("media-type")
+                for i in package.findall(".//{*}item")
+                if i.get("media-type", "").startswith("font/")
+            }
+            if declared != {"fonts/" + k: m for k, m in expected.items()} or {
+                p for p in z.namelist() if p.startswith("EPUB/fonts/")
+            } != {"EPUB/fonts/" + k for k in expected}:
+                raise ValueError("Font manifest mismatch")
+            for key in expected:
+                if z.read("EPUB/fonts/" + key) != book._files[key]:
+                    raise ValueError("Font mismatch")
         if mode and z.read("EPUB/book.css") != css(book, mode).encode():
             raise ValueError("Stylesheet mismatch")
         nav = ET.fromstring(z.read("EPUB/nav.xhtml"))
@@ -307,17 +504,29 @@ def compare(book, path, mode=None):
                 raise ValueError("Asset mismatch")
         for section in book.chapters():
             body = ET.fromstring(z.read(f"EPUB/{section.id}.xhtml")).find(NS + "body")
-            elements = [
-                el
-                for el in body.iter()
-                if el.get("id") and not el.get("id").startswith("ref-")
-            ]
+            elements = (
+                [
+                    el
+                    for el in body.iterdescendants()
+                    if el.getparent() is body
+                    or el.getparent().tag in {NS + "td", NS + "th", NS + "li"}
+                ]
+                if targets is not None
+                else [
+                    el
+                    for el in body.iter()
+                    if el.get("id") and not el.get("id").startswith("ref-")
+                ]
+            )
             blocks = [b for root in section.blocks for b in root.walk()]
-            if [b.id for b in blocks] != [el.get("id") for el in elements]:
+            expected_ids = [
+                b.id if targets is None or b.id in targets else None for b in blocks
+            ]
+            if expected_ids != [el.get("id") for el in elements]:
                 raise ValueError("Block order mismatch")
             for b, el in zip(blocks, elements, strict=True):
-                if el.tag != NS + block_tag(b) or (
-                    b.style and b.style not in el.get("class", "").split()
+                if el.tag != NS + block_tag(b) or el.get("class") != classes(
+                    b, targets is not None, book.styles
                 ):
                     raise ValueError("Formatting mismatch at " + b.sourceRef)
                 if b.rows:
@@ -386,7 +595,16 @@ def recommend(book):
     return "classic"
 
 
-def convert(book, mode, output, *, auto=True, stage=None):
+def convert(
+    book,
+    mode,
+    output,
+    *,
+    auto=True,
+    stage=None,
+    word_overrides=None,
+    source_metadata=None,
+):
     from .quality import qualify
 
     output = Path(output)
@@ -394,6 +612,34 @@ def convert(book, mode, output, *, auto=True, stage=None):
         raise FileExistsError(output)
     if output.suffix.lower() != ".epub":
         raise ValueError("Expected .epub output")
+    detected = []
+    if mode != "preserve" and book.source.format in ("doc", "docx"):
+        from .word_review import confidence_counts
+
+        rows = []
+        confirmed = book.metadata
+        if source_metadata is not None:
+            book = book.model_copy(update={"metadata": source_metadata})
+        book, detected = prepare(book, overrides=word_overrides, rows=rows)
+        if source_metadata is not None:
+            if (
+                book.toc
+                and book.toc[0].label == (book.metadata.title or "Front matter")
+                and book.sections[0].role == "front"
+            ):
+                book.toc[0].label = confirmed.title
+            book.metadata = confirmed
+        confidence = confidence_counts(rows)
+        by_id = {r["id"]: r for r in rows}
+        for item in detected:
+            evidence = by_id[item["id"]]
+            item.update(
+                confidence=evidence["confidence"],
+                reason=evidence["reason"],
+                suggestedRole=evidence["role"],
+            )
+    elif word_overrides:
+        raise ValueError("Word review requires a Word template")
     with scratch(output.parent) as folder:
         path = Path(folder) / "candidate.epub"
         build(book, mode, path)
@@ -408,7 +654,15 @@ def convert(book, mode, output, *, auto=True, stage=None):
         **report,
         "sourceId": book.source.id,
         "sourceFormat": book.source.format,
-        "fontFallbacks": sorted(
+        **(
+            {"wordLayout": book.source.wordLayout.model_dump()}
+            if book.source.wordLayout
+            else {}
+        ),
+        "fontFaces": [f.model_dump() for f in book.fonts] if mode == "preserve" else [],
+        "fontFallbacks": sorted({f.family for f in book.fonts if not f.key})
+        if mode == "preserve" and book.fonts
+        else sorted(
             {
                 style.fontFamily
                 for style in book.styles.values()
@@ -416,6 +670,16 @@ def convert(book, mode, output, *, auto=True, stage=None):
             }
         ),
         "design": mode,
+        **({"detectedElements": detected} if detected else {}),
+        **(
+            {
+                "elementCounts": element_counts(book),
+                "confidenceCounts": confidence,
+                "wordOverrides": word_overrides or {},
+            }
+            if mode != "preserve" and book.source.format in ("doc", "docx")
+            else {}
+        ),
         "recommendation": recommend(book),
         "sections": len(book.sections),
         "assets": len(book.assets),

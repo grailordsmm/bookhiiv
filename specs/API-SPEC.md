@@ -15,7 +15,7 @@ Development baseline derived from the example routes. JSON uses camelCase, times
 | POST /api/jobs/{id}/cancel | revision | 202 cancellation requested. Poll until confirmed |
 | POST /api/jobs/{id}/retry | revision | 202 new revision from a verified checkpoint |
 | GET /api/preview/{id} | Current ready revision | Sanitized HTML. The reader sends revision to reject stale requests. Adding source=true returns extracted text sections when a verified baseline exists. |
-| POST /api/jobs/{id}/ticket | revision and kind from epub, kfx or report | 200 short-lived scoped download token and expiresAt for an available artifact |
+| POST /api/jobs/{id}/ticket | revision and kind from epub or report | 200 short-lived scoped download token and expiresAt for an available artifact |
 | GET /api/download/{id} | kind query and bearer ticket with session | 200 attachment, private and no-store |
 | DELETE /api/session/{id} | Session | 204 after access revocation. Repeat safely |
 
@@ -31,7 +31,7 @@ Development baseline derived from the example routes. JSON uses camelCase, times
 }
 ```
 
-Use [mode and template IDs](FORMATTING-ENGINE.md). Require a template only for apply_template, otherwise null. Layout follows the chosen mode and route. Null coverId keeps any existing cover. Metadata may include publisher and ISBN. TOC is auto or preserve when available. Outputs are a nonempty unique subset of epub and kfx. Keep the checked EPUB available if KFX alone fails. Each decision pairs issueId with a server-offered optionId. Reject unknown options, unresolved blocking reviews and stale revisions.
+Use [mode and template IDs](FORMATTING-ENGINE.md). Require a template only for apply_template, otherwise null. Layout follows the chosen mode and route. Null coverId keeps any existing cover. Metadata may include publisher and ISBN. TOC is auto or preserve when available. The only supported output selection is ["epub"]. Each decision pairs issueId with a server-offered optionId. Reject unknown options, unresolved blocking reviews and stale revisions.
 
 ## Snapshot and errors
 
@@ -49,8 +49,8 @@ The [FastAPI application](../backend/api/main.py) is loopback-only for trusted s
 
 1. Fetch capabilities over HTTPS. Keep the Secure, HttpOnly, SameSite Strict cookies and send csrfToken as X-CSRF-Token with the configured Origin on mutations. Provide Content-Length on requests with bodies. Upload one typed multipart file with allowExternalAi=false and the development secret in turnstileToken. There is no external token validation in this profile.
 2. Use a fresh Idempotency-Key per analyze, convert or retry operation. Keep the same key when repeating the identical operation. Analysis starts at revision 0. An accepted retry or conversion increments the revision. Follow job events until rest, then fetch the analysis or current status. The latest 64 snapshots are replayable. Refetch status after a gap.
-3. Use the modes, templates, cover flag, toc and reviewItems returned by analysis. Each blocking decision must name its issueId and one of its options. For DOC or DOCX a cover POST takes file and revision. A null cover uses the original baseline. For native EPUB omit metadata, set toc to preserve and use the offered mode. For generated books provide title, author and language. English is the initial local suggestion. Fixed pages are offered for PDF or existing fixed EPUB only.
-4. Request outputs ["epub"]. KFX stays CLI-only. Use a ticket for epub or report and send Authorization with the Bearer scheme plus the returned token. Tickets expire after at most 60 seconds. The sandboxed preview embeds local raster images, strips active markup and external references and uses generated styles only. Native preview is a reading aid without original CSS.
+3. The web app omits optional overrides and uses the server default for automatic safe repairs. Inferred source warnings require no acknowledgement. A failed automatic repair blocks delivery. Use the modes, templates, cover flag, toc and reviewItems returned by analysis. Each blocking decision must name its issueId and one of its options. For DOC or DOCX a cover POST takes file and revision. A null cover uses the original baseline. For native EPUB omit metadata, set toc to preserve and use the offered mode. For generated books provide title, author and language. English is the initial local suggestion. Fixed pages are offered for PDF or existing fixed EPUB only.
+4. Request outputs ["epub"]. Use a ticket for epub or report and send Authorization with the Bearer scheme plus the returned token. Tickets expire after at most 60 seconds. The sandboxed preview embeds local raster images, strips active markup and external references and uses generated styles only. Native preview is a reading aid without original CSS.
 5. Cancel an active job with its revision. A confirmed cancellation or retryable failure can be retried using its current revision. Reconfigure a ready job with another convert request. Earlier tickets immediately lose access. DELETE the session when done. A short-lived tombstone lets the owner repeat deletion and receive 410 on later reads.
 
 ## Loopback browser profile
@@ -62,3 +62,12 @@ The web launcher enables BOOKHIIV_LOCAL_WEB=1 and serves the static export at /.
 Staging capabilities return admission=turnstile, a public siteKey, a null browserToken and DOCX and EPUB inputs. The web client requests an upload challenge after file selection. The server posts the response to [Cloudflare Siteverify](https://developers.cloudflare.com/turnstile/get-started/server-side-validation/) and checks success, the configured hostname and the upload action. Failure denies admission. The [qualification harness](../examples/qualify_staging.py) supplies deterministic responses in its disposable test process. Normal API startup uses the network adapter.
 
 A 429 indicates a rate, session or queue constraint. Unavailable workers, storage pressure and incomplete readiness block new work with 503. Existing jobs can still be read or deleted when capacity is low. See [deployment](DEPLOYMENT.md#private-windows-staging) for private health probes.
+
+## Word structure analysis
+
+Word analysis returns confidenceCounts, wordRoles and wordReview. Each suggestion has an id, role, confidence, reason, editable flag, optional region and a whitespace-normalized excerpt of up to 120 characters. Treat these excerpts as manuscript data. Conversion accepts an optional wordOverrides object mapping up to 1,000 editable block IDs to offered roles. Reject nonempty changes outside DOC and DOCX template mode. Validate the job, revision, stored analysis, targets and choices. Omitted or empty changes restore automatic classification. lastConfig retains submitted choices. Template QA includes the original confidence counts, substitutions and final element counts without review excerpts.
+
+
+DOC and DOCX analysis includes wordLayout, regions and typography. A detection can include position with its Word section, source ordinal, region and boundary evidence. The Word QA report also includes wordLayout. Region numbers refer to explicit content boundaries and cannot be used as printed page numbers.
+
+Word analysis and template QA return elementCounts keyed by presentation role. Include opening and body paragraphs in counts only to limit response size. Word analysis returns presetSections and detectedElements alongside original counts. Each detection contains id, sourceRef and role. The template QA report includes detectedElements when populated. Metadata suggestions remain editable. Detection runs locally without an external provider.

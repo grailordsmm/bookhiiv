@@ -30,14 +30,11 @@ export type Settings = {
   template: string | null;
   metadata: Meta | null;
   toc: string;
-  autoRepair: boolean;
   coverId: string | null;
-  decisions: { issueId: string; optionId: string }[];
 };
 export type Analysis = {
   format: string;
   counts: Record<string, number>;
-  styling?: string;
   toc: string;
   ocrPages?: number[];
   modelVersion?: number;

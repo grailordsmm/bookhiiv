@@ -14,7 +14,7 @@ The Python state machine owns the following states. Numbers describe processing 
 | 8 | formatting | Apply configuration to a fresh copy of the selected model | Return to configuration for unresolved choices |
 | 9 | generating | Build a candidate EPUB or stage native edits | Fail with the source location and cause |
 | 10 | validating_epub → quality_checking | Run EPUBCheck and preservation checks | Use the bounded repair branch below |
-| 11 | quality_checking → ready | Prepare isolated preview, optional output and report. Publish checked files | KFX failure becomes an output warning. Block unsafe preview or failed EPUB |
+| 11 | quality_checking → ready | Prepare an isolated preview and report. Publish checked files | Block unsafe preview or failed EPUB |
 | 12 | ready → expired | Serve current artifacts until deletion or deadline | Deny access at deadline even if cleanup lags |
 
 ## Alternate transitions

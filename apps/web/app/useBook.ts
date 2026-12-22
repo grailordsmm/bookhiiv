@@ -169,10 +169,7 @@ export function useBook() {
                     },
               toc: a.toc,
               coverId: null,
-              autoRepair: true,
-              decisions: [],
             }),
-          decisions: [],
         }));
         if (j.state === "ready") {
           go(6);
@@ -198,12 +195,6 @@ export function useBook() {
       ext = f?.name.toLowerCase().split(".").pop() || "";
     if (files.length !== 1 || !f.size)
       return setError("Select one nonempty manuscript.");
-    if (ext === "indd")
-      return setError(
-        caps.inputs.includes("idml")
-          ? "Export your InDesign document as IDML or EPUB first."
-          : "Export your InDesign document as EPUB first.",
-      );
     if (!caps.inputs.includes(ext))
       return setError(
         "Unsupported file. Choose a supported manuscript format.",
@@ -272,8 +263,6 @@ export function useBook() {
           : null,
         outputs: ["epub"],
         toc: settings.toc,
-        autoRepair: settings.autoRepair,
-        decisions: settings.decisions,
         coverId,
       };
       const bytes = await crypto.subtle.digest(

@@ -29,8 +29,38 @@ class Bounds(Record):
     heightPt: float = Field(gt=0)
 
 
+class WordSection(Record):
+    start: str
+    numbering: str | None = None
+    restart: int | None = None
+    firstPageDifferent: bool = False
+    vertical: str | None = None
+
+
+class WordLayout(Record):
+    sections: list[WordSection]
+    legacyMargins: bool = False
+    headers: int = 0
+    footers: int = 0
+    pageFields: int = 0
+    renderedBreaks: int = 0
+    manualBreaks: int = 0
+    breakBefore: int = 0
+
+
+class WordPosition(Record):
+    paragraph: int = Field(gt=0)
+    section: int = Field(gt=0)
+    region: int = Field(gt=0)
+    boundary: Literal["manual", "section", "before"] | None = None
+    contentsEntry: bool = Field(False, exclude_if=lambda value: not value)
+    renderedBefore: bool = False
+    blanksBefore: int = Field(0, ge=0)
+
+
 class Source(Record):
-    format: Literal["docx", "doc", "pdf", "idml"] = "docx"
+    wordLayout: WordLayout | None = Field(None, exclude_if=lambda value: value is None)
+    format: Literal["docx", "doc", "pdf"] = "docx"
     id: Id
     pages: list[Page] = []
 
@@ -49,6 +79,7 @@ class Style(Record):
     sizePt: float | None = Field(None, gt=0)
     sourceName: str = ""
     alignment: Literal["left", "right", "center", "justify"] | None = None
+    leftIndentPt: float | None = Field(None, exclude_if=lambda value: value is None)
     indentPt: float | None = None
     beforePt: float | None = None
     afterPt: float | None = None
@@ -97,6 +128,7 @@ class Cell(Record):
 
 
 class Block(Record):
+    wordPosition: WordPosition | None = Field(None, exclude_if=lambda value: value is None)
     bounds: Bounds | None = None
     id: Id
     sourceRef: Text
@@ -112,6 +144,15 @@ class Block(Record):
         "table",
         "list",
     ]
+    wordRole: Literal[
+        "book-title", "subtitle", "byline", "publisher", "copyright", "dedication",
+        "epigraph", "part-title", "chapter-number", "chapter-title", "chapter-subtitle",
+        "section-title", "half-title", "isbn", "existing-toc", "toc-entry", "foreword", "preface",
+        "introduction","prologue","part-number","subheading","opening-paragraph","body-paragraph",
+        "quote","dialogue","scene","verse","caption","list","table","footnotes","epilogue",
+        "afterword","acknowledgments","about-the-author","other-books","appendix","glossary",
+        "references","bibliography","endnotes","index","author-contact","author-note",
+    ] | None = Field(default=None, exclude_if=lambda value: value is None)
     level: int | None = Field(None, ge=1, le=6)
     style: Id | None = None
     runs: list[Run] = []
@@ -168,6 +209,14 @@ class WarningItem(Record):
     message: Text
 
 
+class FontFace(Record):
+    family: Text
+    weight: Literal[300, 400, 700]
+    italic: bool
+    key: str | None = Field(None, pattern=r"^[a-f0-9]{64}\.(ttf|otf)$")
+    reason: str | None = None
+
+
 class Book(Record):
     version: Literal[1] = 1
     source: Source
@@ -175,6 +224,7 @@ class Book(Record):
     styles: dict[Id, Style]
     sections: list[Section] = Field(min_length=1)
     assets: list[Asset] = []
+    fonts: list[FontFace] = []
     toc: list[Node] = Field(min_length=1)
     warnings: list[WarningItem] = []
     # Payloads are private sidecars, never part of the serialized book.
@@ -183,10 +233,10 @@ class Book(Record):
     @classmethod
     def restore(cls, payload, resources):
         book = cls.model_validate_json(payload)
-        for asset in book.assets:
+        for asset in [*book.assets, *(f for f in book.fonts if f.key)]:
             data = resources.get(asset.key)
             if not data or sha256(data).hexdigest() != asset.key.split(".")[0]:
-                raise ValueError("Missing or changed resource " + asset.id)
+                raise ValueError("Missing or changed resource " + asset.key)
             book._files[asset.key] = data
         return book
 

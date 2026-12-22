@@ -154,7 +154,11 @@ export function Result({ w }: { w: Workspace }) {
           {Array.from(
             new Set([
               ...issues.map((i) => i.message || i.ID),
-              ...job.warnings.map((v) => v.message),
+              ...job.warnings
+                .filter(
+                  (v) => !["inferred_heading", "normalized"].includes(v.code),
+                )
+                .map((v) => v.message),
             ]),
           ).map((s, i) => (
             <p key={i} className="note">

@@ -17,15 +17,10 @@ from .word import extract
 
 def main():
     p = argparse.ArgumentParser(
-        description="Convert local IDML, PDF or Word files or validate and safely repair an EPUB copy"
+        description="Convert local PDF or Word files or validate and safely repair an EPUB copy"
     )
     p.add_argument("source", type=Path)
     p.add_argument("output", type=Path)
-    p.add_argument(
-        "--kfx",
-        type=Path,
-        help="Also attempt a local KFX copy of eligible Classic English prose. EPUB remains available on failure.",
-    )
     p.add_argument("--design", choices=MODES)
     p.add_argument(
         "--layout", choices=("reflowable", "fixed"), help="Required for PDF input"
@@ -34,6 +29,12 @@ def main():
         "--remove-running-matter",
         action="store_true",
         help="Remove recurring PDF margin text and folios after review",
+    )
+    p.add_argument(
+        "--fixed-dpi",
+        type=int,
+        choices=(96, 108, 144),
+        help="Fixed PDF raster resolution (default 144)",
     )
     p.add_argument("--language")
     for field in ["title", "author", "publisher", "isbn", "cover"]:
@@ -56,15 +57,12 @@ def main():
         help="Use only corroborated high-confidence local chapter markers",
     )
     a = p.parse_args()
-    if a.source.suffix.lower() == ".indd":
-        from .idml import INDD_MESSAGE
-
-        p.error(INDD_MESSAGE)
-    is_idml = a.source.suffix.lower() == ".idml"
-    if is_idml and (a.layout == "fixed" or a.remove_running_matter):
-        p.error("IDML supports reflow only. Export fixed EPUB from InDesign.")
+    if a.fixed_dpi and (a.layout != "fixed" or a.source.suffix.lower() != ".pdf"):
+        p.error("--fixed-dpi requires fixed PDF output")
+    if a.source.suffix.lower() not in (".doc", ".docx", ".pdf", ".epub"):
+        p.error("Unsupported source. Choose DOC, DOCX, PDF or EPUB.")
     is_pdf = a.source.suffix.lower() == ".pdf"
-    if not (is_idml or is_pdf) and (a.layout or a.remove_running_matter):
+    if not is_pdf and (a.layout or a.remove_running_matter):
         p.error("PDF layout options require a PDF source")
     if a.apply_headings and a.ai != "local":
         p.error("--apply-headings requires --ai local")
@@ -73,28 +71,7 @@ def main():
     if a.output.exists():
         p.error("Output already exists")
     try:
-        if is_idml:
-            from .idml import extract_idml
-
-            if (
-                not all((a.design, a.language, a.title, a.author))
-                or a.ai != "off"
-                or a.cover
-            ):
-                p.error(
-                    "Local IDML requires --design, --language, --title and --author without AI or cover overrides"
-                )
-            book, stats = extract_idml(
-                a.source,
-                language=a.language,
-                title=a.title,
-                author=a.author,
-                publisher=a.publisher,
-                isbn=a.isbn,
-            )
-            result = convert(book, a.design, a.output, auto=not a.no_repair)
-            result.update(layout="reflowable", analysis=stats)
-        elif is_pdf:
+        if is_pdf:
             if not a.layout or not a.language:
                 p.error("PDF requires --layout and --language")
             if a.ai != "off" or a.cover:
@@ -115,14 +92,23 @@ def main():
                     )
                 from .pdf.fixed import fixed
 
-                result = fixed(a.source, a.output, auto=not a.no_repair, **options)
+                result = fixed(
+                    a.source,
+                    a.output,
+                    dpi=a.fixed_dpi or 144,
+                    auto=not a.no_repair,
+                    **options,
+                )
             else:
                 if not a.design:
                     p.error("Reflowable PDF requires --design")
                 from .pdf.reflow import extract_pdf
 
                 book, stats = extract_pdf(
-                    a.source, remove_running=a.remove_running_matter, **options
+                    a.source,
+                    remove_running=a.remove_running_matter,
+                    extract_fonts=a.design == "preserve",
+                    **options,
                 )
                 result = convert(book, a.design, a.output, auto=not a.no_repair)
                 result.update(layout=a.layout, analysis=stats)
@@ -157,10 +143,6 @@ def main():
             result = convert(book, a.design, a.output, auto=not a.no_repair)
             result["analysis"] = analysis
             result["recommendation"] = analysis["template"]
-        if a.kfx:
-            from .kfx import add_kfx
-
-            add_kfx(a.output, a.kfx, result)
         print(json.dumps(result, indent=2))
     except ReviewRequired as exc:
         print(json.dumps(exc.report, indent=2))

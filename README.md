@@ -31,6 +31,17 @@ The command prints a JSON report on standard output. Check inferred headings, su
 
 ## PDF to EPUB 3
 
+Docling Parse handles text extraction and page rendering. Install the updated requirements before running the CLI or worker. The default route needs no model download. For optional offline column review, run the following once in the active Python environment and set the two environment variables in the worker process. The model is pinned to the tested revision.
+
+```powershell
+python -m pip install docling==2.159.1
+hf download docling-project/docling-layout-heron config.json preprocessor_config.json model.safetensors --revision 8f39ad3c0b4c58e9c2d2c84a38465abf757272d8 --local-dir .tools/heron/docling-project--docling-layout-heron
+$env:BOOKHIIV_DOCLING_ARTIFACTS = (Resolve-Path .tools/heron).Path
+$env:HF_HUB_OFFLINE = "1"
+```
+
+Inspect `analysis.layoutReview` for column pages. A disagreement can reflect omitted margins or a different reading order. Review warnings against the source. Model output never replaces extracted text.
+
 Choose a layout explicitly. Reflowable output uses a Word design and lets readers resize text. Fixed layout preserves each page as an image, losing text search, selection and interactive links. Both require a language. Supply `--title` and `--author` if the PDF lacks usable metadata.
 
 Install the English OCR data for scanned or mixed reflow. The installer verifies the download and conversion runs locally. These examples use the QA sample generator.
@@ -46,28 +57,6 @@ python -m backend out/pdf/illustrated.pdf out/illustrated.epub --layout fixed --
 
 Review the reported reading order and OCR against the original. Repeated headers and footers stay unless you request removal. See [PDF limits and results](specs/QUALIFICATION.md#phase-8--pdf).
 
-## IDML to reflowable EPUB 3
-
-Use a structured IDML archive with single-page spreads, translated rectangular frames and complete stories. Supply title, author, language and design. Run the qualification command after setting up the verification dependencies below to generate the sample.
-
-```powershell
-python -m backend out/idml/qualification/coast.idml out/coast.epub --language en --title Coast --author Lee --design preserve
-```
-
-Inspect analysis.threads, readingOrder and warnings against the source. The local profile accepts original raster images stored inside the archive with relative Links/ references. Ordinary external InDesign links require review. For native INDD, complex spreads or exact page appearance, export EPUB in InDesign. See [Phase 9 limits](specs/QUALIFICATION.md#phase-9--idml-and-indd).
-
-## Optional local KFX
-
-Install the separate Python worker only for trusted, authorized books. The installer needs Git and downloads pinned open-source tools into .tools. It stops if the upstream KFX Input ZIP changes. Keep a copy of the verified ZIP for repeat installs. The [qualification record](specs/QUALIFICATION.md#phase-10--kfx) lists versions, rights, limits and checks.
-
-```powershell
-python tools/install_kfx.py
-python -m examples.qualify_kfx
-python -m backend out/pdf/qualification/novel.pdf out/novel.epub --layout reflowable --remove-running-matter --language en --design classic --kfx out/novel.kfx
-```
-
-The last example uses the PDF fixture from `python -m examples.qualify_pdf`. Choose fresh output names. Omitting --kfx keeps the existing EPUB-only flow. With --kfx, inspect outputs.kfx.status before using a file. A partial result keeps the checked EPUB and gives a reason. The CLI returns success for a usable EPUB even when KFX fails. KFX uses reader styling and only accepts simple English Classic chapters.
-
 ## Local web app
 
 Complete the [backend setup](#local-backend), including BOOKHIIV_TEST_REDIS and EPUBCHECK_JAR. From the repository root with the Python environment active and Node 24 installed, run
@@ -81,7 +70,7 @@ python -m examples.local_web
 
 Open [BookHiiv](http://localhost:8012) in Chromium. Use the exact localhost address so the browser accepts the session cookies. The launcher starts its own temporary Redis instance, API, standard and heavy workers and cleanup process. Stop the stack with Ctrl+C or run `New-Item -ItemType File -Force out/stop-local-web` from the repository root. Stopping discards temporary sessions. Rebuild after frontend edits.
 
-Use trusted files only. Keep this development server on loopback. The 50 MB upload limit applies to DOC, DOCX, PDF, IDML and EPUB. Output is EPUB with a separate QA report.
+Use trusted files only. Keep this development server on loopback. The 50 MB upload limit applies to DOC, DOCX, PDF and EPUB. Each conversion produces a checked EPUB and a separate QA report.
 
 For [browser qualification](specs/QUALIFICATION.md#phase-12--frontend), install Playwright Chromium or set CHROMIUM_PATH and run `python -m examples.qualify_web` after building. It uses a separate disposable HTTPS service and writes synthetic screenshots and report.json under out/web-qualification.
 
@@ -118,10 +107,17 @@ ruff check backend tests examples tools
 python -m playwright install chromium
 python -m examples.qualify
 python -m examples.qualify_pdf
-python -m examples.qualify_idml
 ```
 
 Install POI and set EPUBCHECK_JAR before running the full integration suite. The Java tests otherwise skip. Qualification uses out/sample.docx, replaces synthetic samples under out/qualification and can use CHROMIUM_PATH for an existing Chromium executable. Keep QA-only dependencies separate from the application environment.
+
+## Automatic Word structure
+
+Supported DOC files are converted to temporary DOCX files automatically. This runs locally without Word or a printer. For legacy files containing unsupported objects such as tables, images or linked notes, save a DOCX copy in your editor and upload it instead.
+
+Analyze shows a short summary and a recommendation. Preserve formatting keeps source styles and explicit page boundaries while letting text flow across screens. Classic, Modern and Elegant apply [42 categories of book elements](specs/FORMATTING-ENGINE.md#fixed-word-presets-version-3). Both paths keep a chapter number and its adjacent heading together with a single contents entry. A standalone empty Contents page can receive linked chapter entries.
+
+Check the suggested title, author and language, and optionally add a cover. BookHiiv handles structure checks and safe repairs automatically. Use Preview to check the reading order before downloading. Printed page numbers may change, and Word headers and footers are excluded.
 
 ## Optional Word analysis
 
@@ -133,7 +129,7 @@ python -m backend out/ai-proof/evaluation.docx out/advice.epub --language en --d
 python -m backend out/ai-proof/evaluation.docx out/chapters.epub --language en --design classic --ai local --apply-headings
 ```
 
-The first conversion reports suggestions only. The second allows eligible chapter splits on an unstructured Word source. Check analysis.applied and analysis.review in the JSON report. The original file stays intact. See [AI settings and privacy](specs/AI-ENGINE.md) for external processing and budget requirements.
+The first command reports AI suggestions only. The second permits additional AI-assisted chapter splits. Automatic preset rules run independently of AI. Check analysis.applied and analysis.review in the JSON report. The original file stays intact. See [AI settings and privacy](specs/AI-ENGINE.md) for external processing and budget requirements.
 
 ## Private Windows staging
 
@@ -159,3 +155,19 @@ python -m examples.qualify_production
 ```
 
 The first sandbox startup can take several minutes on a new runtime. The runner checks isolation and validates a synthetic book inside the sandbox before timing 18 jobs. It writes the startup duration separately. Keep the printed directory under `out/production-qualification` private. See [Phase 14 testing](specs/TESTING.md#phase-14-production-qualification) for the evidence checklist and optional cost calculation.
+
+## Phase 15 and 16 output review
+
+Use authorized local files and fresh output names. Keep reference editions separate from conversion inputs. The read-only comparison reports counts and normalized matches by spine position. It checks readable XHTML only and never decrypts resources. Inspect typography, spacing, images and every reported mismatch separately. See [the audit](specs/OUTPUT-AUDIT.md).
+
+```powershell
+python -m backend out/input.pdf out/reflow.epub --layout reflowable --design classic --language en --title "Book title" --author "Author" --remove-running-matter
+python -m backend out/input.pdf out/pages.epub --layout fixed --fixed-dpi 108 --language en --title "Book title" --author "Author"
+python -m examples.audit_outputs out/reference.epub out/reflow.epub
+```
+
+Use margin removal only after reviewing recurring print elements. Fixed PDF output defaults to 144 dpi. Choose 108 or 96 dpi explicitly to reduce raster size at the cost of zoom detail.
+
+### PDF Preserve fonts
+
+Use the reflowable PDF command with `--design preserve` to recover eligible fonts automatically. The JSON report lists `fontFaces` by family, weight and italic style. A resource key means the face was embedded. A reason describes a fallback. Check the source font license before distributing the EPUB. Read the downloaded book with publisher fonts enabled for typography review. Other designs omit PDF fonts.

@@ -84,6 +84,27 @@ def client(tmp_path, server, monkeypatch):
         yield c
 
 
+def prose(path):
+    from backend.word import extract
+
+    book = Document()
+    for title, line in [
+        ("Chapter 1", "Mara watched the tide."),
+        ("Chapter 2", "The light came on at dusk."),
+    ]:
+        book.add_heading(title, level=1)
+        book.add_paragraph(line)
+        book.add_paragraph("Hold fast.").runs[0].italic = True
+    book.save(path)
+    return extract(
+        path,
+        language="en",
+        title="The Lantern",
+        author="Lee Park",
+        publisher="Harbour Press",
+    )
+
+
 def manuscript():
     doc = Document()
     doc.add_heading("Chapter 1", level=1)
@@ -146,7 +167,23 @@ def test_journey(client):
     assert state(c, key)["state"] == "awaiting_configuration", state(c, key)
     info = c.get("/api/analysis/" + key).json()
     assert info["counts"]["blocks"] == 2
+    assert info["confidenceCounts"] == {"high": 1, "medium": 1}
+    assert info["wordReview"][0]["confidence"] == "high"
+    assert info["wordReview"][1]["excerpt"] == "The tide turned."
+    for n, change in enumerate(
+        (
+            {"wordOverrides": {"missing": "body-paragraph"}},
+            {"wordOverrides": {"b2": "unknown-role"}},
+            {
+                "wordOverrides": {"b2": "quote"},
+                "mode": "preserve_formatting",
+                "template": None,
+            },
+        )
+    ):
+        post(c, "convert", dict(config(key), **change), f"bad-review-{n}", 422)
     cfg = config(key)
+    assert c.get("/api/capabilities").json()["outputs"] == ["epub"]
     post(c, "convert", dict(cfg, outputs=["kfx"]), "bad", 422)
     buf = BytesIO()
     Image.new("RGB", (120, 160), "red").save(buf, "PNG")
@@ -156,7 +193,7 @@ def test_journey(client):
         data={"revision": 0},
     )
     assert r.status_code == 201, r.text
-    cfg.update(coverId=r.json()["coverId"])
+    cfg.update(coverId=r.json()["coverId"], wordOverrides={"b2": "quote"})
     post(c, "convert", cfg, "build")
     run()
     ready = state(c, key)
@@ -197,6 +234,12 @@ def test_journey(client):
     data, auth = download("epub")
     report, _ = download("report")
     assert json.loads(report)["sha256"] == digest(data)
+    assert json.loads(report)["wordOverrides"] == {"b2": "quote"}
+    assert json.loads(report)["elementCounts"]["quote"] == 1
+    assert b"The tide turned." not in report
+    assert c.get("/api/analysis/" + key).json()["lastConfig"]["wordOverrides"] == {
+        "b2": "quote"
+    }
     url = "/api/download/" + key + "?kind=epub"
     with TestClient(main.app, base_url=ORIGIN) as other:
         assert other.get(url, headers=auth).status_code == 404
@@ -214,6 +257,25 @@ def test_journey(client):
         assert c.delete("/api/session/" + key).status_code == 204
     assert not (main.store.root / key).exists()
     assert c.get("/api/jobs/" + key).status_code == 410
+
+
+def test_unsupported_manuscripts(client):
+    assert set(client.get("/api/capabilities").json()["inputs"]) == {
+        "doc",
+        "docx",
+        "pdf",
+        "epub",
+    }
+    for name, mime in (
+        ("book.idml", "application/vnd.adobe.indesign-idml-package"),
+        ("book.indd", "application/octet-stream"),
+    ):
+        response = client.post(
+            "/api/upload",
+            files={"file": (name, b"PK\x03\x04sample", mime)},
+            data={"turnstileToken": "local-test", "allowExternalAi": "false"},
+        )
+        assert response.status_code == 415
 
 
 def test_admission_and_cancelled_retry(client):
@@ -322,22 +384,17 @@ def test_active_interruption(client, reason):
 
 
 @pytest.mark.skipif(not os.getenv("EPUBCHECK_JAR"), reason="EPUBCheck required")
-@pytest.mark.parametrize("fmt", ["pdf", "idml", "doc", "epub"])
+@pytest.mark.parametrize("fmt", ["pdf", "doc", "epub"])
 def test_routes(client, fmt, tmp_path):
     from pathlib import Path
     from zipfile import ZipFile
 
     from backend.epub import build
-    from examples.idml_sample import sample, write
     from examples.pdf_samples import generate
-    from examples.qualify_kfx import prose
 
     if fmt == "pdf":
         generate(tmp_path)
         raw = (tmp_path / "illustrated.pdf").read_bytes()
-    if fmt == "idml":
-        write(tmp_path / "book.idml", sample())
-        raw = (tmp_path / "book.idml").read_bytes()
     if fmt == "doc":
         if not Path(".tools/poi").exists():
             pytest.skip("POI required")
@@ -362,9 +419,7 @@ def test_routes(client, fmt, tmp_path):
         cfg.update(
             mode="preserve_formatting", template=None, toc="preserve", metadata=None
         )
-    if info["reviewItems"]:
-        post(client, "convert", cfg, "missing", 422)
-        cfg["decisions"] = [{"issueId": "source", "optionId": "acknowledge"}]
+    assert not info["reviewItems"]
     post(client, "convert", cfg, "build")
     run(fmt == "pdf")
     assert state(client, key)["state"] == "ready", state(client, key)
@@ -421,7 +476,6 @@ def test_preview_strips_active_content(tmp_path):
 
     from backend.epub import build
     from backend.workers.engine import preview
-    from examples.qualify_kfx import prose
 
     src = tmp_path / "book.epub"
     dest = tmp_path / "unsafe.epub"
@@ -448,7 +502,6 @@ def test_review_resubmit(client, tmp_path):
     from zipfile import ZipFile
 
     from backend.epub import build
-    from examples.qualify_kfx import prose
 
     src = tmp_path / "book.epub"
     build(prose(tmp_path / "test.docx"), "classic", src)

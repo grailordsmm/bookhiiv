@@ -12,8 +12,7 @@ Build the fixture library before integrating engines. Use synthetic or authorize
 | Illustrated children's book | Fixed pages match count, aspect ratio and placement without clipping |
 | Print novel PDF | Reconstruct paragraphs and retain genuine repeated prose while flagging uncertain running headers |
 | Scanned and mixed PDF | OCR runs only where needed. Compare to a human transcript and surface uncertain words |
-| Complex InDesign and IDML | Verify threaded order and geometry on enabled workers. Missing resources trigger review. Disabled INDD offers an export alternative. [IDML tests](../tests/test_idml.py) reverse story and frame order, check bounds, marks and original image bytes, and exercise malformed chains, missing fonts and external resources. |
-| Optional KFX | Compare decoded metadata, ordered text, whole-block emphasis and every chapter target. [Failure tests](../tests/test_kfx.py) cover altered input, worker absence, timeout, damaged output, inventory mismatch, unsupported profiles and existing destinations. The passing EPUB must stay byte-identical. |
+| Unsupported manuscripts | Exclude IDML and INDD from capabilities and the file picker. Reject both before queueing with HTTP 415. |
 | Damaged and clean EPUB 2 and 3 | Resolve known faults, retain version and source bytes, refuse ambiguous destructive fixes, stop repeated repairs |
 | Multilingual book | Preserve Unicode, writing direction and emphasis. Report fallback fonts |
 | Large manuscript | Measure time, memory, temporary disk, queue delay and cost. Verify timeout cleanup and admission limits |
@@ -21,7 +20,7 @@ Build the fixture library before integrating engines. Use synthetic or authorize
 ## Automated checks
 
 1. Pytest units cover schema round trips, invalid references, routing, template mappings, AI rejection, repair limits and every [state transition](ORCHESTRATION.md). Include duplicate workers, stale results and expiry during generation.
-2. Integration tests run actual enabled converters and EPUBCheck. Inject unavailable engines, provider timeout, exhausted budget, invalid AI labels, failed KFX and process restart. Assert predictable fallbacks, no double billing and no stale publications.
+2. Integration tests run actual enabled converters and EPUBCheck. Inject unavailable engines, provider timeout, exhausted budget, invalid AI labels, failed packaging and process restart. Assert predictable fallbacks, no double billing and no stale publications.
 3. Playwright covers upload through download, keyboard-only use, narrow and wide layouts, incompatible controls, adjustments, refresh, SSE interruption, polling, cancellation, error recovery, expired access and deletion. Verify downloaded bytes match the checked revision.
 4. Use controlled negative fixtures for mismatched formats, archive limits, unsafe paths, active preview content and cross-session access. Verify no external AI calls without consent, no samples in logs and no remaining job data after purge.
 
@@ -35,7 +34,7 @@ For each enabled route retain fixture IDs, tool versions, gate reports, referenc
 
 ## Local browser checks
 
-Run the [web qualification](../examples/qualify_web.py) using the [local instructions](../README.md#local-web-app). Require a real exported build, synthetic DOCX, real workers and EPUBCheck. Check every step for overflow at 390 and 1440 pixels. Test unsupported INDD guidance, disabled layout, keyboard file selection and navigation, drag and drop, Back, reload, preview navigation and comparison, two checked revisions, interruption of the event stream, cancellation, retry, deletion and forced expiry. Verify each downloaded revision against the corresponding QA hash. Report other browsers and source routes separately.
+Run the [web qualification](../examples/qualify_web.py) using the [local instructions](../README.md#local-web-app). Require a real exported build, synthetic DOCX, real workers and EPUBCheck. Check every step for overflow at 390 and 1440 pixels. Test IDML and INDD rejection, disabled layout, keyboard file selection and navigation, drag and drop, Back, reload, preview navigation and comparison, two checked revisions, interruption of the event stream, cancellation, retry, deletion and forced expiry. Verify each downloaded revision against the corresponding QA hash. Report other browsers and source routes separately.
 
 ## Phase 13 staging checks
 
@@ -60,3 +59,22 @@ python -m examples.production_report $runDirectory --host-usd-hour $hostHourlyRa
 ```
 
 The estimate divides active host time and downloaded EPUB egress in decimal GB by completed jobs. It excludes idle time, cooldowns, retries, other traffic, storage and external services. Missing rates produce null. Run `python -m unittest tests.test_production_report` for synthetic report tests. Before opening admission, repeat under sustained load on the target host, document failures and costs, complete privacy and manual reader checks and record accepted limits in the roadmap.
+
+## Output audit
+
+Run the [conversion audit](OUTPUT-AUDIT.md) before changing conversion logic. Preserve a local baseline, verify source hashes after the run and compare each applicable design. Use the CLI in the README for diagnostic spine comparisons. Inspect mismatches against the original, including whitespace, paragraph boundaries, inline formatting and artwork. Never use a normalized match as authorization to rewrite text. Exercise blank print pages, raised ordinals, alternating folios, centered section labels, outlined title art, closing rules and fixed raster dimensions with tests/test_pdf.py.
+
+For PDF Preserve changes run tests/test_pdf_fonts.py with tests/test_pdf.py. Exercise synthetic CFF and TrueType programs, unavailable permissions, missing glyphs, label families, resource digests and template isolation. Compare packaged fonts in an EPUB-aware reader with publication fonts enabled for both editions. Raw XHTML previews may use system fonts for obfuscated resources.
+
+## Word preset rendering
+
+Run `python -m pytest tests/test_word_chapters.py tests/test_word_review.py tests/test_jobs.py` with POI, Redis and EPUBCheck. Check joined chapter headings, navigation, preserved boundaries, automatic repair and internal override compatibility. In the browser verify concise counts, metadata, cover selection and conversion without manual review.
+
+
+Run `python -m pytest tests/test_word_elements.py` with EPUBCheck and CHROMIUM_PATH. Check the 42-category inventory, separate list and table classes, unchanged runs, navigation, cached TOC and unsupported fields, typed patterns, false positives and rendered chapter measurements at 390 pixels. Exercise legacy DOC separately through POI with the Word layout and structure tests.
+
+Run `python -m pytest tests/test_word_layout.py` with POI and EPUBCheck. The synthetic binary fixture is read directly. Do not launch desktop office software or query printers. Verify Roman and decimal section numbering, inline and inherited breaks, continuous sections, saved wraps, front matter, unsupported headers, direct CSS breaks, navigation and spine entries. The browser journey checks region assignments and downloads the five-section Classic result.
+
+Set CHROMIUM_PATH and run python -m pytest tests/test_engine.py -k word_preset to check computed title sizes, heading margins, alignment, paragraph spacing, opening indents and dedication styling in the exported XHTML. Run python -m examples.qualify for EPUBCheck and navigation across all three presets and Preserve.
+
+Run python -m pytest tests/test_word_structure.py with EPUBCheck and POI for unstyled Word input, explicit heading hierarchy, false positives, metadata, ordered content and navigation across all presets and Preserve. The browser exercise includes a plain two-chapter DOCX with an unlabeled title page.
