@@ -2,6 +2,8 @@
 
 import re
 
+from .numbers import ENGLISH, FOREIGN
+
 FRONT = {
     "contents",
     "table of contents",
@@ -30,8 +32,7 @@ BACK = {
 }
 
 NUMBER = re.compile(
-    r"chapter\s+(?:\d+|[ivxlcdm]+|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|twenty)",
-    re.IGNORECASE,
+    rf"(?:chapter\s+(?:\d+|[ivxlcdm]+|{ENGLISH})|{FOREIGN})", re.IGNORECASE
 )
 
 
@@ -52,6 +53,7 @@ def combine_headings(book):
                 and all(
                     b.type == "paragraph" and not line(b) for b in previous.blocks[1:]
                 )
+                and not NUMBER.match(node.label)
                 and not re.match(r"^chapter\s", node.label, re.IGNORECASE)
                 and node.label.casefold() not in FRONT | BACK
                 and len(node.label) <= 100

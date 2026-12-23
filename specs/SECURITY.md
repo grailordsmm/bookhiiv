@@ -13,7 +13,7 @@ Apply these controls before public traffic. The discussion suggested 50 MB per f
 
 ## Retention and observability
 
-Exclude manuscripts, derived artifacts and transient queues from backups. Log opaque correlation IDs, stage durations, counts and error codes. Never log file contents, original names, raw provider messages, cookies or download tokens. Show privacy terms before upload and disclose external processing before consent.
+Exclude manuscripts, derived artifacts and transient queues from backups. Log opaque correlation IDs, stage durations, counts and error codes. Never log file contents, original names, raw provider messages, cookies or download tokens. The worker reports a refusal as a code only. The supervisor maps it to a fixed sentence in [reasons.py](../backend/reasons.py) and replaces unknown codes with a general one, so exception text never reaches job state or the page. Show privacy terms before upload and disclose external processing before consent.
 
 On failed attempts remove scratch files immediately. Keep only safe retry inputs and diagnostics until deletion or expiry. Purge rejected unsafe uploads immediately. At deletion or deadline revoke access synchronously and remove source, copies, extracts, covers, previews, AI cache, reports, tickets and queue records. Retry failed deletion and alert on overdue files. A scheduled orphan sweep must work even after Redis loss. Test these controls under [release checks](TESTING.md).
 

@@ -80,11 +80,11 @@ def test_embedded_font_roundtrip(tmp_path, cff):
         build(restored, mode, dest)
         compare(restored, dest, mode)
         with ZipFile(dest) as z:
-            key = "EPUB/fonts/" + face.key
-            assert (key in z.namelist()) == (mode == "preserve")
-            assert (b"@font-face" in z.read("EPUB/book.css")) == (mode == "preserve")
+            keys = [n for n in z.namelist() if n.startswith("EPUB/fonts/")]
+            assert len(keys) == (mode == "preserve")
+            assert (b"@font-face" in z.read("EPUB/style.css")) == (mode == "preserve")
             if mode == "preserve":
-                font = TTFont(BytesIO(z.read(key)))
+                font = TTFont(BytesIO(z.read(keys[0])))
                 assert font["OS/2"].fsType == 8
                 assert set(font.getBestCmap()) >= {65, 66}
     restored._files[face.key] = b"bad"

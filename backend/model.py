@@ -60,7 +60,7 @@ class WordPosition(Record):
 
 class Source(Record):
     wordLayout: WordLayout | None = Field(None, exclude_if=lambda value: value is None)
-    format: Literal["docx", "doc", "pdf"] = "docx"
+    format: Literal["docx", "doc", "pdf", "epub"] = "docx"
     id: Id
     pages: list[Page] = []
 
@@ -80,6 +80,11 @@ class Style(Record):
     sourceName: str = ""
     alignment: Literal["left", "right", "center", "justify"] | None = None
     leftIndentPt: float | None = Field(None, exclude_if=lambda value: value is None)
+    rightIndentPt: float | None = Field(None, exclude_if=lambda value: value is None)
+    color: str | None = Field(
+        None, pattern=r"^#[0-9a-f]{6}$", exclude_if=lambda value: value is None
+    )
+    allCaps: bool | None = Field(None, exclude_if=lambda value: value is None)
     indentPt: float | None = None
     beforePt: float | None = None
     afterPt: float | None = None
@@ -94,7 +99,15 @@ class Run(Record):
     text: Text | None = None
     br: Literal[True] | None = Field(default=None, alias="break")
     marks: list[
-        Literal["bold", "italic", "underline", "superscript", "subscript", "smallCaps"]
+        Literal[
+            "bold",
+            "italic",
+            "underline",
+            "strike",
+            "superscript",
+            "subscript",
+            "smallCaps",
+        ]
     ] = []
 
     @model_validator(mode="after")
@@ -145,11 +158,11 @@ class Block(Record):
         "list",
     ]
     wordRole: Literal[
-        "book-title", "subtitle", "byline", "publisher", "copyright", "dedication",
+        "book-title", "subtitle", "author-name", "publisher", "copyright", "dedication",
         "epigraph", "part-title", "chapter-number", "chapter-title", "chapter-subtitle",
-        "section-title", "half-title", "isbn", "existing-toc", "toc-entry", "foreword", "preface",
+        "section-title", "half-title", "isbn", "contents-title", "toc-entry", "foreword", "preface",
         "introduction","prologue","part-number","subheading","opening-paragraph","body-paragraph",
-        "quote","dialogue","scene","verse","caption","list","table","footnotes","epilogue",
+        "quote","dialogue","scene-break","verse","caption","list","table","footnotes","epilogue",
         "afterword","acknowledgments","about-the-author","other-books","appendix","glossary",
         "references","bibliography","endnotes","index","author-contact","author-note",
     ] | None = Field(default=None, exclude_if=lambda value: value is None)
@@ -161,6 +174,9 @@ class Block(Record):
     rows: list[list[Cell]] = []
     items: list[list["Block"]] = []
     ordered: bool | None = None
+    numbering: (
+        Literal["lower-alpha", "upper-alpha", "lower-roman", "upper-roman"] | None
+    ) = Field(None, exclude_if=lambda value: value is None)
 
     @model_validator(mode="after")
     def shape(self):

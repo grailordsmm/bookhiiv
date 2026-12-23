@@ -32,18 +32,18 @@ OPTIONS = [
     "half-title",
     "book-title",
     "subtitle",
-    "byline",
+    "author-name",
     "publisher",
     "copyright",
     "isbn",
     "dedication",
     "epigraph",
-    "existing-toc",
+    "contents-title",
     "toc-entry",
     *FRONT_HEADS,
     "quote",
     "dialogue",
-    "scene",
+    "scene-break",
     "verse",
     "caption",
     "footnotes",
@@ -81,9 +81,9 @@ def evidence(block, value, role, name, explicit):
         r"^(©|copyright|isbn|all rights reserved)", value, re.IGNORECASE
     ):
         return "high", "Legal or identifier wording."
-    if role == "scene" and block.type == "sceneBreak":
+    if role == "scene-break" and block.type == "sceneBreak":
         return "high", "Recognized scene divider."
-    if role in FRONT_HEADS + BACK_HEADS + ["existing-toc"] and value.lower() in (
+    if role in FRONT_HEADS + BACK_HEADS + ["contents-title"] and value.lower() in (
         role.replace("-", " "),
         "contents",
         "table of contents",
@@ -102,7 +102,7 @@ def evidence(block, value, role, name, explicit):
         return "medium", "Title-page position and surrounding lines."
     if role in (
         "subtitle",
-        "byline",
+        "author-name",
         "publisher",
         "chapter-subtitle",
         "dialogue",
@@ -200,7 +200,7 @@ def review(blocks, text, roles, names, explicit, starts, labels, overrides, rows
         elif role in PAIRS:
             starts[i] = role.split("-")[0]
             labels[i] = text[i]
-        elif role in ("book-title", "existing-toc") or (
+        elif role in ("book-title", "contents-title") or (
             role in FRONT_PAGES
             and (i == 0 or (b.wordPosition and b.wordPosition.boundary))
         ):
@@ -208,8 +208,8 @@ def review(blocks, text, roles, names, explicit, starts, labels, overrides, rows
             labels[i] = FRONT_PAGES.get(role, text[i])
         elif role in ("section-title", "subheading"):
             b.type, b.level = "heading", 2 if role == "section-title" else 3
-        elif role in ("quote", "verse", "caption", "scene"):
-            b.type = "sceneBreak" if role == "scene" else role
+        elif role in ("quote", "verse", "caption", "scene-break"):
+            b.type = "sceneBreak" if role == "scene-break" else role
     for i, j in itertools.pairwise(visible):
         if i not in edits and j not in edits:
             continue
@@ -235,7 +235,7 @@ def review(blocks, text, roles, names, explicit, starts, labels, overrides, rows
                     "chapter-subtitle",
                     "section-title",
                     "subheading",
-                    "scene",
+                    "scene-break",
                 )
                 else "body-paragraph"
             )

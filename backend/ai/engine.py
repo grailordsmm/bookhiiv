@@ -5,13 +5,14 @@ from collections import Counter
 
 from ..epub import recommend
 from ..model import Book, Node, Section
+from ..numbers import ENGLISH
 from .contracts import Request, Sample
 from .local import Local
 from .session import Session
 
 THRESHOLD = 0.94
 MARKER = re.compile(
-    r"(?:part\s+)?(?:[ivxlcdm]+|\d{1,3}|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|twenty)|prologue|epilogue",
+    r"(?:part\s+)?(?:[ivxlcdm]+|\d{1,3}|" + ENGLISH + r")|prologue|epilogue",
     re.IGNORECASE,
 )
 

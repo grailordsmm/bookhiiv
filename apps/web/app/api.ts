@@ -7,6 +7,7 @@ export type Job = {
   artifacts: { kind: string; sizeBytes: number }[];
   warnings: WarningItem[];
   error?: { message: string; stage: string; retryable: boolean };
+  adjustable?: boolean;
 };
 type WarningItem = { code: string; message: string; sourceRef?: string };
 export type Caps = {
@@ -31,12 +32,17 @@ export type Settings = {
   metadata: Meta | null;
   toc: string;
   coverId: string | null;
+  removeRunning?: boolean;
+  chapters?: Record<string, boolean>;
 };
+export type Chapter = { id: string; label: string; detected: boolean };
 export type Analysis = {
   format: string;
   counts: Record<string, number>;
   toc: string;
   ocrPages?: number[];
+  runningMatter?: { pages: number; example: string | null } | null;
+  chapters?: Record<string, Chapter[]>;
   modelVersion?: number;
   cover: boolean;
   metadata: Partial<Meta>;
@@ -147,6 +153,11 @@ export const labels: Record<string, string> = {
   preserve_formatting: "Preserve formatting",
   preserve_layout: "Preserve layout",
 };
+// An EPUB that keeps its own package has no book settings to change.
+export function keepsPackage(info: Analysis, settings: Settings) {
+  return info.format === "epub" && settings.mode !== "apply_template";
+}
+export const reading = ["validating", "extracting", "analyzing"];
 export const stages: Record<string, string> = {
   validating: "Checking the file",
   extracting: "Reading the manuscript",
@@ -157,3 +168,42 @@ export const stages: Record<string, string> = {
   repairing: "Repairing the EPUB",
   quality_checking: "Checking the finished book",
 };
+const names = new Intl.DisplayNames(["en"], { type: "language" });
+export function languageName(code: string) {
+  try {
+    return names.of(code) || code;
+  } catch {
+    return code;
+  }
+}
+export const languages = (
+  "af ar bg bn ca cs cy da de el en en-GB en-US es et eu fa fi fr ga gl gu he hi hr hu hy id is it ja ka ko " +
+  "lt lv mk ml mr ms mt nb nl nn pa pl pt pt-BR ro ru sk sl sq sr sv sw ta te th tl tr uk ur vi zh"
+)
+  .split(" ")
+  .map((code) => [code, languageName(code)] as const)
+  .sort((a, b) => a[1].localeCompare(b[1]));
+// These describe normal steps, not something an author needs to act on.
+const routine = ["inferred_heading", "normalized", "blank_page"];
+export function notices(items: WarningItem[], hidden: string[] = []) {
+  return Array.from(
+    new Set(
+      items
+        .filter((v) => ![...routine, ...hidden].includes(v.code))
+        .map((v) => v.message),
+    ),
+  );
+}
+export function fileName(title?: string | null) {
+  const clean = (title || "")
+    .replace(/[<>:"/\\|?*\u0000-\u001f\u007f]+/g, " ")
+    .replace(/\s+/g, " ")
+    .slice(0, 100)
+    .replace(/^[. ]+|[. ]+$/g, "");
+  if (!clean) return "book.epub";
+  return (
+    clean +
+    (/^(con|prn|aux|nul|com\d|lpt\d)$/i.test(clean) ? " book" : "") +
+    ".epub"
+  );
+}

@@ -8,6 +8,7 @@ import subprocess
 import sys
 import time
 from io import BytesIO
+from zipfile import ZipFile
 
 import pytest
 from docx import Document
@@ -232,6 +233,10 @@ def test_journey(client):
         return res.content, headers
 
     data, auth = download("epub")
+    with ZipFile(BytesIO(data)) as z:
+        assert "EPUB/cover.xhtml" in z.namelist()
+    source = c.get("/api/preview/" + key + "?source=true").json()
+    assert source["coverPage"] is True
     report, _ = download("report")
     assert json.loads(report)["sha256"] == digest(data)
     assert json.loads(report)["wordOverrides"] == {"b2": "quote"}
@@ -387,7 +392,6 @@ def test_active_interruption(client, reason):
 @pytest.mark.parametrize("fmt", ["pdf", "doc", "epub"])
 def test_routes(client, fmt, tmp_path):
     from pathlib import Path
-    from zipfile import ZipFile
 
     from backend.epub import build
     from examples.pdf_samples import generate
@@ -426,6 +430,33 @@ def test_routes(client, fmt, tmp_path):
     if fmt == "epub":
         assert "repairing" in [s["state"] for s in main.store.load(key)["events"]]
     assert client.get("/api/preview/" + key).status_code == 200
+
+
+@pytest.mark.skipif(not os.getenv("EPUBCHECK_JAR"), reason="EPUBCheck required")
+def test_epub_accepts_a_template(client, tmp_path):
+    from backend.epub import build
+
+    build(prose(tmp_path / "book.docx"), "classic", tmp_path / "book.epub")
+    key = upload(client, (tmp_path / "book.epub").read_bytes(), "epub")
+    post(client, "analyze", {"id": key, "revision": 0})
+    run()
+    info = client.get("/api/analysis/" + key).json()
+    assert info["modes"] == ["preserve_formatting", "apply_template"], info["warnings"]
+    cfg = dict(config(key), template="modern", toc="preserve")
+    post(client, "convert", dict(cfg, metadata=None), "bare", 422)
+    keep = dict(cfg, mode="preserve_formatting", template=None)
+    post(client, "convert", keep, "extra", 422)
+    post(client, "convert", cfg, "restyle")
+    run()
+    assert state(client, key)["state"] == "ready", state(client, key)
+    source = client.get("/api/preview/" + key + "?source=true").json()
+    assert "Mara watched" in "".join(source["sections"])
+    # The same upload can still be repaired without a template.
+    post(client, "convert", dict(keep, metadata=None, revision=1), "repair")
+    run()
+    assert state(client, key)["state"] == "ready", state(client, key)
+    url = "/api/preview/" + key + "?source=true"
+    assert client.get(url).status_code == 404
 
 
 def test_invalid_archive_and_expired_access(client):
@@ -472,8 +503,6 @@ def test_live_events_and_checkpoint(client):
 
 
 def test_preview_strips_active_content(tmp_path):
-    from zipfile import ZipFile
-
     from backend.epub import build
     from backend.workers.engine import preview
 
@@ -499,8 +528,6 @@ def test_preview_strips_active_content(tmp_path):
 
 @pytest.mark.skipif(not os.getenv("EPUBCHECK_JAR"), reason="EPUBCheck required")
 def test_review_resubmit(client, tmp_path):
-    from zipfile import ZipFile
-
     from backend.epub import build
 
     src = tmp_path / "book.epub"
@@ -675,3 +702,155 @@ def test_siteverify_fails_closed(result, status, monkeypatch):
     with pytest.raises(Problem) as error:
         admission.verify("test", "192.0.2.1")
     assert error.value.status == status
+
+
+def analyzed(c, raw, fmt, **options):
+    key = upload(c, raw, fmt)
+    post(c, "analyze", {"id": key, "revision": 0, **options})
+    run(fmt == "pdf")
+    return key, state(c, key)
+
+
+def opened(c, key):
+    """Download the current EPUB and return its response and joined page text."""
+    revision = state(c, key)["revision"]
+    ticket = post(
+        c, f"jobs/{key}/ticket", {"revision": revision, "kind": "epub"}, status=200
+    )
+    res = c.get(
+        f"/api/download/{key}?kind=epub",
+        headers={"Authorization": "Bearer " + ticket["token"]},
+    )
+    assert res.status_code == 200
+    with ZipFile(BytesIO(res.content)) as z:
+        pages = [n for n in z.namelist() if n.endswith(".xhtml")]
+        return res, " ".join(z.read(n).decode() for n in pages)
+
+
+@pytest.mark.parametrize(
+    "fmt,code",
+    [("pdf", "pdf_locked"), ("docx", "word_damaged"), ("pdf", "pdf_damaged")],
+)
+def test_refusal_explains_the_cause(client, tmp_path, fmt, code):
+    from pypdf import PdfWriter
+
+    from backend.reasons import MESSAGES
+
+    if code == "pdf_locked":
+        writer = PdfWriter()
+        writer.add_blank_page(300, 400)
+        writer.encrypt("synthetic")
+        buf = BytesIO()
+        writer.write(buf)
+        raw = buf.getvalue()
+    elif fmt == "pdf":
+        raw = b"%PDF-1.7\nprivate words"
+    else:
+        buf = BytesIO()
+        with ZipFile(BytesIO(manuscript())) as src, ZipFile(buf, "w") as out:
+            for name in src.namelist():
+                data = src.read(name)
+                out.writestr(name, data[:80] if name == "word/document.xml" else data)
+        raw = buf.getvalue()
+    _, snapshot = analyzed(client, raw, fmt)
+    assert snapshot["state"] == "failed"
+    assert snapshot["error"]["message"] == MESSAGES[code]
+    assert snapshot["error"]["stage"] in ("validating", "extracting")
+    assert snapshot["adjustable"] is False
+
+
+def headed_pdf(path):
+    from examples.pdf_samples import canvas
+
+    c = canvas(path)
+    for i, word in enumerate(["harbour", "lantern", "bridge", "garden", "tower"]):
+        c.setFont("Helvetica", 8)
+        c.drawString(35, 535, "THE LONG TIDE")
+        c.drawString(200, 20, str(i + 1))
+        c.setFont("Helvetica", 12)
+        c.drawString(35, 480, f"Mara walked to the {word} and waited there.")
+        c.showPage()
+    c.save()
+    return path.read_bytes()
+
+
+@pytest.mark.skipif(not os.getenv("EPUBCHECK_JAR"), reason="EPUBCheck required")
+def test_running_headers_and_language(client, tmp_path):
+    c = client
+    key, snapshot = analyzed(c, headed_pdf(tmp_path / "book.pdf"), "pdf", language="fr")
+    assert snapshot["state"] == "awaiting_configuration", snapshot
+    info = c.get("/api/analysis/" + key).json()
+    assert info["metadata"]["language"] == "fr"
+    assert info["runningMatter"]["pages"] == 5
+    assert info["runningMatter"]["example"] == "THE LONG TIDE"
+    cfg = dict(config(key), removeRunning=True)
+    post(c, "convert", dict(cfg, mode="preserve_layout", template=None), "bad", 422)
+    post(c, "convert", dict(cfg, chapters={"missing": True}), "worse", 422)
+    post(c, "convert", cfg, "trimmed")
+    run(True)
+    assert state(c, key)["state"] == "ready", state(c, key)
+    _, text = opened(c, key)
+    assert "LONG TIDE" not in text and "to the lantern and" in text
+    source = c.get(f"/api/preview/{key}?source=true").json()["sections"]
+    assert "LONG TIDE" not in " ".join(source)
+    post(c, "convert", dict(cfg, revision=1, removeRunning=False), "kept")
+    run(True)
+    assert state(c, key)["state"] == "ready", state(c, key)
+    assert opened(c, key)[1].count("LONG TIDE") == 5
+
+
+@pytest.mark.skipif(not os.getenv("EPUBCHECK_JAR"), reason="EPUBCheck required")
+@pytest.mark.parametrize("mode", ["apply_template", "preserve_formatting"])
+def test_chapter_choices_and_file_name(client, mode):
+    c = client
+    doc = Document()
+    doc.add_heading("Chapter 1", level=1)
+    doc.add_paragraph("The tide turned.")
+    doc.add_paragraph().add_run("The Lamp Room").bold = True
+    doc.add_paragraph("A bell rang.")
+    buf = BytesIO()
+    doc.save(buf)
+    key, _ = analyzed(c, buf.getvalue(), "docx")
+    rows = c.get("/api/analysis/" + key).json()["chapters"][mode]
+    assert [(r["label"], r["detected"]) for r in rows] == [
+        ("Chapter 1", True),
+        ("The Lamp Room", False),
+    ]
+    cfg = dict(
+        config(key),
+        mode=mode,
+        template="classic" if mode == "apply_template" else None,
+        chapters={rows[1]["id"]: True},
+        metadata=dict(META, title="Tide: L\u2019\u00e9t\u00e9?"),
+    )
+    post(c, "convert", dict(cfg, removeRunning=True), "bad", 422)
+    post(c, "convert", cfg, "build")
+    run()
+    assert state(c, key)["state"] == "ready", state(c, key)
+    res, _ = opened(c, key)
+    with ZipFile(BytesIO(res.content)) as z:
+        nav = z.read("EPUB/nav.xhtml").decode()
+    assert "The Lamp Room" in nav
+    assert res.headers["content-disposition"].endswith(
+        "filename*=UTF-8''Tide%20L%E2%80%99%C3%A9t%C3%A9.epub"
+    )
+
+
+def test_failed_conversion_can_change_settings(client):
+    from backend.reasons import MESSAGES
+
+    c = client
+    key, _ = analyzed(c, manuscript(), "docx")
+    post(c, "convert", config(key), "build")
+    model = main.store.root / key / main.store.load(key)["baseline"] / "book.json"
+    original = model.read_bytes()
+    model.write_bytes(original + b" ")
+    run()
+    snapshot = state(c, key)
+    assert snapshot["state"] == "failed", snapshot
+    assert snapshot["error"]["message"] == MESSAGES["content_check"]
+    assert snapshot["adjustable"] is True
+    model.write_bytes(original)
+    assert c.get("/api/analysis/" + key).status_code == 200
+    again = dict(config(key, snapshot["revision"]), template="modern")
+    assert post(c, "convert", again, "second")["state"] != "failed"

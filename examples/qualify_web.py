@@ -5,13 +5,18 @@ import json
 import os
 import time
 from hashlib import sha256
+from io import BytesIO
 from pathlib import Path
+from zipfile import ZipFile
 
 from docx import Document
+from PIL import Image
 from playwright.sync_api import Error as BrowserError
 from playwright.sync_api import expect, sync_playwright
+from pypdf import PdfWriter
 from redis import Redis
 
+from .pdf_samples import canvas
 from .qualify_jobs import service
 
 
@@ -25,6 +30,8 @@ def main():
     for number, text in [(1, "The tide turned."), (2, "A bell rang out.")]:
         doc.add_heading(f"Chapter {number}", level=1)
         doc.add_paragraph(text)
+        for line in range(1, 26):
+            doc.add_paragraph(f"Wave {line} rolled past the harbour wall. " * 6)
     doc.save(source)
     with service(web=True) as (origin, _, _, root, url), sync_playwright() as pw:
         browser = pw.chromium.launch(executable_path=os.getenv("CHROMIUM_PATH"))
@@ -67,11 +74,13 @@ def main():
             assert page.request.get(origin + "/favicon.ico").status == 204
             shot("landing")
             expect(button("Select file")).to_have_css(
-                "background-color", "rgb(229, 50, 45)"
+                "background-color", "rgb(212, 42, 37)"
             )
             expect(page.locator(".hero .formats")).to_be_visible()
             expect(page.locator(".drop")).to_contain_text("50 MB")
             expect(page.locator(".features article")).to_have_count(3)
+            for removed in ("Privacy", "Terms"):
+                expect(page.get_by_text(removed, exact=True)).to_have_count(0)
             expect(page.locator(".providers")).to_have_count(0)
 
             for ext in ("idml", "indd"):
@@ -93,7 +102,7 @@ def main():
             with page.expect_file_chooser() as chooser:
                 page.keyboard.press("Enter")
             chooser.value.set_files(source)
-            expect(page.locator(".supported h3")).to_have_text("DOCX to EPUB")
+            expect(page.locator(".supported h2")).to_have_text("DOCX to EPUB")
             expect(page.locator("main [role=alert]")).to_have_count(0)
             shot("upload")
             button("Continue").click()
@@ -122,15 +131,44 @@ def main():
             expect(button("Download EPUB")).to_be_visible(timeout=30000)
             frame = page.frame_locator("iframe")
             expect(frame.locator("body")).to_contain_text("The tide turned.")
-            expect(frame.locator("body")).to_have_attribute("data-reader", "epubjs")
+            expect(frame.locator("body")).to_have_attribute("data-reader", "foliate")
+            status = page.locator(".pager [role=status]")
+            contents = page.get_by_label("Table of contents")
+            expect(button("Previous page")).to_be_disabled()
+            seen = set()
+            while button("Next page").is_enabled():
+                before = (contents.input_value(), status.inner_text())
+                seen.add(before)
+                button("Next page").click()
+                page.wait_for_function(
+                    """([i, s]) => document.querySelector('.reader select').value !== i
+                    || document.querySelector('.pager [role=status]').innerText !== s""",
+                    arg=list(before),
+                )
+            assert len({i for i, _ in seen}) > 1 and len(seen) > 2
+            expect(status).to_contain_text("in this section")
+            # A tap at the left edge and the arrow keys turn pages too.
+            box = page.locator("iframe").bounding_box()
+            before = status.inner_text()
+            page.locator("iframe").click(position={"x": 12, "y": box["height"] / 2})
+            expect(status).not_to_have_text(before)
+            page.keyboard.press("ArrowRight")
+            expect(status).to_have_text(before)
+            assert frame.locator(".page").evaluate(
+                """flow => { const box = flow.getBoundingClientRect(),
+                    walker = document.createTreeWalker(flow, 4),
+                    at = x => Math.floor((x - box.left) / box.width);
+                while (walker.nextNode()) { const range = document.createRange();
+                    range.selectNodeContents(walker.currentNode);
+                    for (const r of range.getClientRects()) if (r.bottom > box.bottom + 1
+                        || at(r.left) !== at(r.right - 1)) return false; }
+                return true; }"""
+            )
             page.get_by_label("Table of contents").select_option("1")
             expect(frame.locator("body")).to_contain_text("A bell rang out.")
-            button("Narrow").click()
-            assert page.locator("iframe").bounding_box()["width"] <= 320
-            button("Wide").click()
-            page.get_by_text("Compare extracted text").click()
-            expect(page.locator(".original")).to_contain_text("A bell rang out.")
-            page.get_by_text("Compare extracted text").click()
+            for name in ("Narrow", "Wide", "Download QA report"):
+                expect(button(name)).to_have_count(0)
+            expect(page.get_by_text("Compare extracted text")).to_have_count(0)
             shot("download")
             expect(page.get_by_text("0 initial findings", exact=False)).to_have_count(0)
 
@@ -139,10 +177,27 @@ def main():
                     button(name).click()
                 return event.value.path().read_bytes()
 
+            def qa():
+                """Read the report the page itself uses through the public API."""
+                return page.evaluate(
+                    """async () => {
+                    const caps = await (await fetch('/api/capabilities')).json();
+                    const { id, revision } = caps.currentJob;
+                    const ticket = await (await fetch(`/api/jobs/${id}/ticket`, {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': caps.csrfToken },
+                        body: JSON.stringify({ kind: 'report', revision }),
+                    })).json();
+                    return (await fetch(`/api/download/${id}?kind=report`, {
+                        headers: { Authorization: 'Bearer ' + ticket.token },
+                    })).json();
+                }"""
+                )
+
             checked = []
             for revision in [1, 2]:
                 raw = download("Download EPUB")
-                report = json.loads(download("Download QA report"))
+                report = qa()
                 assert (
                     report["sha256"] == sha256(raw).hexdigest()
                     and report["revision"] == revision
@@ -161,6 +216,45 @@ def main():
             expect(button("Select file")).to_be_enabled()
             assert not list((root / "jobs").iterdir())
             page.unroute("**/events")
+
+            # A book made here can come back, be repaired and then restyled.
+            (folder / "Again.epub").write_bytes(raw)
+            page.locator("#browse").set_input_files(folder / "Again.epub")
+            button("Continue").click()
+            expect(page.locator("h1")).to_contain_text("at a glance", timeout=20000)
+            button("Continue").click()
+            expect(page.locator("input[value=preserve_formatting]")).to_be_checked()
+            button("Continue").click()
+            expect(page.locator("input[name=title]")).not_to_be_editable()
+            button("Continue").click()
+            button("Convert to EPUB").click()
+            expect(button("Download EPUB")).to_be_visible(timeout=30000)
+            assert qa()["route"] == "native"
+            page.reload()
+            expect(button("Download EPUB")).to_be_visible(timeout=30000)
+            button("Adjust formatting").click()
+            page.locator("input[value=apply_template]").check()
+            page.locator("input[value=classic]").check()
+            shot("epub-format")
+            button("Continue").click()
+            expect(page.locator("input[name=title]")).to_have_value(
+                "The Harbour at Dawn"
+            )
+            page.locator("input[name=title]").fill("The Harbour Again")
+            page.get_by_label("Chapter 2").uncheck()
+            button("Continue").click()
+            button("Convert to EPUB").click()
+            expect(button("Download EPUB")).to_be_visible(timeout=30000)
+            restyled = download("Download EPUB")
+            assert qa()["design"] == "classic"
+            with ZipFile(BytesIO(restyled)) as z:
+                assert "Chapter 2" not in z.read("EPUB/nav.xhtml").decode()
+                assert "The Harbour Again" in z.read("EPUB/content.opf").decode()
+                assert "A bell rang out." in " ".join(
+                    z.read(n).decode() for n in z.namelist() if n.endswith(".xhtml")
+                )
+            button("Delete files").click()
+            expect(button("Select file")).to_be_enabled()
             raw_source = folder / "Unstyled.docx"
             raw_doc = Document()
             for line in (
@@ -192,17 +286,98 @@ def main():
             button("Continue").click()
             expect(page.locator("input[name=title]")).to_have_value("THE LAST HORIZON")
             expect(page.locator("input[name=author]")).to_have_value("Emily Carter")
-            expect(page.locator("form input[type=checkbox]")).to_have_count(0)
-            expect(page.locator("form details")).to_have_count(0)
+            chapters = page.locator(".chapters")
+            expect(chapters.locator("input").first).to_be_checked()
+            expect(chapters).to_contain_text("ONE")
+            expect(page.get_by_text("Add a missed chapter")).to_have_count(0)
+            cover = BytesIO()
+            Image.new("RGB", (400, 600), "#1f4e5f").save(cover, "PNG")
+            page.get_by_label("Cover image").set_input_files(
+                {
+                    "name": "cover.png",
+                    "mimeType": "image/png",
+                    "buffer": cover.getvalue(),
+                }
+            )
+            expect(page.get_by_alt_text("New cover")).to_be_visible()
+            shot("chapters")
+            button("Remove cover").click()
+            expect(page.get_by_alt_text("New cover")).to_have_count(0)
+            page.get_by_label("Cover image").set_input_files(
+                {
+                    "name": "cover.png",
+                    "mimeType": "image/png",
+                    "buffer": cover.getvalue(),
+                }
+            )
             button("Continue").click()
             button("Convert to EPUB").click()
             expect(button("Download EPUB")).to_be_visible(timeout=30000)
-            report = json.loads(download("Download QA report"))
-            assert report["sections"] == 5
+            report = qa()
+            assert report["sections"] == 5 and report["coverPage"]
             assert report["options"]["autoRepair"] is True
             assert report["elementCounts"]["dedication"] == 1
             assert report["wordLayout"]["manualBreaks"] == 4
             assert report["sha256"] == sha256(download("Download EPUB")).hexdigest()
+            button("Delete files").click()
+            expect(button("Select file")).to_be_enabled()
+
+            # A locked file says so, and nothing internal shows.
+            locked = PdfWriter()
+            locked.add_blank_page(300, 400)
+            locked.encrypt("synthetic")
+            locked.write(folder / "locked.pdf")
+            page.locator("#browse").set_input_files(folder / "locked.pdf")
+            button("Continue").click()
+            expect(page.locator("h1")).to_contain_text("read this file", timeout=20000)
+            expect(page.locator("main")).to_contain_text("password protected")
+            expect(page.locator("main")).not_to_contain_text("extracting")
+            shot("locked")
+            button("Choose another file").click()
+            expect(button("Select file")).to_be_enabled()
+
+            # Repeated headers are left out by default. Chapters can be corrected.
+            headed = canvas(folder / "Headed.pdf")
+            for i in range(5):
+                headed.setFont("Helvetica", 8)
+                headed.drawString(35, 535, "THE LONG TIDE")
+                headed.drawString(200, 20, str(i + 1))
+                if i in (0, 3):
+                    headed.setFont("Helvetica-Bold", 22)
+                    headed.drawString(35, 470, "Chapter 1" if not i else "Chapter 2")
+                headed.setFont("Helvetica", 12)
+                headed.drawString(35, 420, f"Mara walked past lamp {i + 1} and waited.")
+                headed.showPage()
+            headed.save()
+            page.locator("#browse").set_input_files(folder / "Headed.pdf")
+            page.get_by_label("Language of the text").select_option("en-GB")
+            shot("language")
+            button("Continue").click()
+            expect(page.locator("h1")).to_contain_text("at a glance", timeout=60000)
+            expect(page.locator("main")).to_contain_text("such as “THE LONG TIDE”")
+            expect(page.locator(".facts dl")).to_contain_text("Chapters")
+            shot("headers")
+            button("Continue").click()
+            page.locator("input[value=apply_template]").check()
+            page.locator("input[value=classic]").check()
+            button("Continue").click()
+            expect(page.locator("select[name=language]")).to_have_value("en-GB")
+            expect(page.locator("input[name=removeRunning]")).to_be_checked()
+            page.locator("input[name=title]").fill("Long Tide: A Novel")
+            page.get_by_label("Chapter 2").uncheck()
+            shot("corrections")
+            button("Continue").click()
+            button("Convert to EPUB").click()
+            expect(button("Download EPUB")).to_be_visible(timeout=60000)
+            with page.expect_download() as event:
+                button("Download EPUB").click()
+            assert event.value.suggested_filename == "Long Tide A Novel.epub"
+            with ZipFile(event.value.path()) as z:
+                text = " ".join(
+                    z.read(n).decode() for n in z.namelist() if n.endswith(".xhtml")
+                )
+                assert "THE LONG TIDE" not in text and "lamp 5" in text
+                assert "Chapter 2" not in z.read("EPUB/nav.xhtml").decode()
             button("Delete files").click()
             expect(button("Select file")).to_be_enabled()
             page.set_viewport_size({"width": 390, "height": 844})
@@ -269,6 +444,11 @@ def main():
                             "dismiss errors and restore focus",
                             "file-specific guidance",
                             "unlabeled Word structure and preset conversion",
+                            "EPUB repair followed by a template",
+                            "cover preview, removal and upload",
+                            "plain-language refusal",
+                            "running header removal and chapter correction",
+                            "title-based file name",
                             "file picker",
                             "drop",
                             "disabled layout",

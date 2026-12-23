@@ -2,17 +2,19 @@
 
 import json
 import os
+import re
 import sys
 from base64 import b64encode
 from hashlib import sha256
 from html import escape
 from pathlib import Path
-from zipfile import BadZipFile
+from zipfile import BadZipFile, ZipFile
 
 from lxml import etree as ET
 from PIL import Image
 
-from .. import epub, quality
+from .. import epub, quality, reasons
+from ..chapters import apply_outline, outline, word_outline, word_overrides
 
 
 def digest(data):
@@ -55,6 +57,7 @@ def preview(path, generated_css=""):
         "i",
         "em",
         "u",
+        "s",
         "sup",
         "sub",
         "ol",
@@ -132,11 +135,58 @@ def preview(path, generated_css=""):
     return "".join(html) + "</body></html>"
 
 
-def analyze(src, work):
+def measure(book, counts):
+    counts.update(
+        words=sum(
+            len("".join(r.text or " " for r in b.runs).split()) for b in book.blocks()
+        ),
+        toc=len(book.toc),
+        blocks=sum(1 for _ in book.blocks()),
+        sections=len(book.sections),
+        images=len(book.assets),
+        chapters=sum(s.role == "chapter" for s in book.sections),
+    )
+
+
+def restylable(data, opf, info, warnings, language):
+    """Offer templates when the whole EPUB can be read. Repair never needs this."""
+    from ..epub_source import Unsupported, read
+
+    try:
+        book = read(data, opf)
+    except (ValueError, KeyError, OSError, RecursionError, ET.XMLSyntaxError) as exc:
+        what = (
+            exc.what
+            if isinstance(exc, Unsupported)
+            else "something we couldn’t read reliably"
+        )
+        warnings.append(
+            {
+                "code": "template_unavailable",
+                "message": f"Templates aren’t available because this EPUB contains {what}. You can still check and repair it.",
+            }
+        )
+        return None
+    if language:
+        book.metadata.language = language
+    info["modes"].append(TEMPLATE)
+    info.update(
+        templates=TEMPLATES,
+        template=epub.recommend(book),
+        metadata=book.metadata.model_dump(exclude={"coverAssetId"}),
+    )
+    counts = {}
+    measure(book, counts)
+    info["counts"].update({k: counts[k] for k in ("words", "chapters")})
+    warnings.extend(w.model_dump() for w in book.warnings)
+    return book
+
+
+def analyze(src, work, language=None):
     fmt = src.suffix[1:]
     send("extracting")
     warnings = []
-    book = None
+    book = trimmed = None
     info = {
         "format": fmt,
         "ai": "disabled",
@@ -144,6 +194,8 @@ def analyze(src, work):
         "cover": False,
         "toc": "auto",
         "templates": [],
+        "chapters": {},
+        "runningMatter": None,
     }
     if fmt == "epub":
         data, opf, version = quality.archive(src)
@@ -175,44 +227,57 @@ def analyze(src, work):
             toc="preserve",
             reason="Keep the existing EPUB package and navigation.",
         )
+        if not fixed:
+            book = restylable(data, opf, info, warnings, language)
     else:
         if fmt == "pdf":
-            from ..pdf.reflow import extract_pdf
-            from ..pdf.source import open_pdf
+            from ..pdf.reflow import assemble, read_pages
+            from ..pdf.source import language_of, open_pdf
 
             with open_pdf(
                 src, title="Untitled source", author="Unknown author", language="en"
-            ) as (pdf, _, source, _):
+            ) as (pdf, _, source, meta):
                 raw = pdf.get_metadata_dict()
-                pages = len(source.pages)
-            title = raw.get("Title") or None
-            author = raw.get("Author") or None
-            info.update(
-                metadata={"title": title, "author": author, "language": "en"},
-                counts={"pages": pages},
-                modes=[FIXED],
-                reason="Page images preserve appearance without searchable text.",
-            )
-            try:
-                book, stats = extract_pdf(
-                    src,
-                    extract_fonts=False,
-                    title=title or "Untitled source",
-                    author=author or "Unknown author",
-                    language="en",
+                title = raw.get("Title") or None
+                author = raw.get("Author") or None
+                meta.title = title or meta.title
+                meta.author = author or meta.author
+                meta.language = language or language_of(pdf) or "en"
+                info.update(
+                    metadata={
+                        "title": title,
+                        "author": author,
+                        "language": meta.language,
+                    },
+                    counts={"pages": len(source.pages)},
+                    modes=[FIXED],
+                    reason="Each page is kept as a picture, so it looks the same but the text can’t be resized.",
                 )
-                info["ocrPages"] = stats.get("ocrPages", [])
-            except ValueError:
-                warnings.append(
-                    {
-                        "code": "fixed_only",
-                        "message": "Reflow extraction needs review. Only fixed pages are available.",
-                    }
-                )
+                try:
+                    reading = read_pages(pdf, source, meta)
+                    book, stats = assemble(reading)
+                    found = stats["running"]
+                    if found["pages"]:
+                        trimmed, stats = assemble(reading, True)
+                        info["runningMatter"] = found
+                    info["ocrPages"] = stats["ocrPages"]
+                    info["imagePages"] = stats["imagePages"]
+                except ValueError as exc:
+                    book = trimmed = None
+                    warnings.append(
+                        {
+                            "code": "fixed_only",
+                            "message": reasons.message(reasons.code_for(exc, fmt))
+                            + " You can still make an EPUB that shows each page as a picture.",
+                        }
+                    )
         else:
-            from ..word import extract
+            from ..word import extract, language_of
 
-            book = extract(src, language="en")
+            if not language and fmt == "docx":
+                language = language_of(src)
+            book = extract(src, language=language or "en")
+        shown = trimmed or book
         if book:
             info.update(
                 modes=[TEMPLATE, KEEP] + ([FIXED] if fmt == "pdf" else []),
@@ -224,19 +289,14 @@ def analyze(src, work):
             info.setdefault(
                 "metadata", book.metadata.model_dump(exclude={"coverAssetId"})
             )
-            info.setdefault("counts", {}).update(
-                words=sum(
-                    len("".join(r.text or " " for r in b.runs).split())
-                    for b in book.blocks()
-                ),
-                toc=len(book.toc),
-                blocks=sum(1 for _ in book.blocks()),
-                sections=len(book.sections),
-                images=len(book.assets),
-            )
-            warnings.extend(w.model_dump() for w in book.warnings)
+            measure(shown, info.setdefault("counts", {}))
+            warnings.extend(w.model_dump() for w in shown.warnings)
     send("analyzing")
     if book:
+        shown = trimmed or book
+        # An EPUB that keeps its formatting also keeps its own chapters.
+        modes = (TEMPLATE,) if fmt == "epub" else (KEEP, TEMPLATE)
+        info["chapters"] = {mode: outline(shown) for mode in modes}
         if fmt in ("doc", "docx"):
             from ..ai.engine import analyze as classify
             from ..word_chapters import paginated_chapters, title_page_author
@@ -262,6 +322,7 @@ def analyze(src, work):
             info["presetSections"] = len(structured.sections)
             info["detectedElements"] = detected
             info["elementCounts"] = element_counts(structured)
+            info["chapters"][TEMPLATE] = word_outline(rows, structured.toc)
             _, facts = classify(book)
             info["styling"] = facts["document"].replace("_", " ")
             info["counts"]["chapters"] = sum(
@@ -277,6 +338,10 @@ def analyze(src, work):
                 )
         baseline = work / "book.json"
         baseline.write_text(book.model_dump_json(), encoding="utf8")
+        if trimmed:
+            (work / "book-trimmed.json").write_text(
+                trimmed.model_dump_json(), encoding="utf8"
+            )
         for key, data in book._files.items():
             (work / key).write_bytes(data)
         info["modelVersion"] = book.version
@@ -309,7 +374,7 @@ def convert(src, work, job):
     output = work / "book.epub"
     opts = {"auto": cfg["autoRepair"], "stage": send}
     generated_css = ""
-    if src.suffix == ".epub":
+    if src.suffix == ".epub" and cfg["mode"] != TEMPLATE:
         send("generating")
         report = quality.qualify(src, output, **opts)
     elif cfg["mode"] == FIXED:
@@ -319,8 +384,9 @@ def convert(src, work, job):
         report = fixed(src, output, **cfg["metadata"], **opts)
     else:
         base = work.parent / job["baseline"]
-        raw = (base / "book.json").read_bytes()
-        if digest(raw) != job["modelHash"]:
+        trimmed = bool(cfg.get("removeRunning"))
+        raw = (base / ("book-trimmed.json" if trimmed else "book.json")).read_bytes()
+        if digest(raw) != job["trimmedHash" if trimmed else "modelHash"]:
             raise ValueError("Changed baseline")
         book = Book.restore(
             raw,
@@ -330,10 +396,16 @@ def convert(src, work, job):
             },
         )
         if cfg["mode"] == TEMPLATE and book.source.format in ("doc", "docx"):
-            opts.update(
-                word_overrides=cfg.get("wordOverrides", {}),
-                source_metadata=book.metadata,
-            )
+            corrections = dict(cfg.get("wordOverrides", {}))
+            if cfg.get("chapters"):
+                from ..word_structure import prepare
+
+                rows = []
+                prepare(book, rows=rows)
+                corrections = word_overrides(rows, cfg["chapters"]) | corrections
+            opts.update(word_overrides=corrections, source_metadata=book.metadata)
+        else:
+            book = apply_outline(book, cfg.get("chapters", {}))
         book.metadata = Metadata(
             **cfg["metadata"], coverAssetId=book.metadata.coverAssetId
         )
@@ -360,7 +432,6 @@ def convert(src, work, job):
             book.metadata.coverAssetId = "replacementCover"
         send("generating")
         mode = cfg["template"] or "preserve"
-        generated_css = epub.css(book, mode)
         if mode == "preserve" and book.source.format == "pdf":
             from pypdf import PdfReader
 
@@ -368,6 +439,10 @@ def convert(src, work, job):
 
             collect_fonts(book, PdfReader(src))
         report = epub.convert(book, mode, output, **opts)
+        with ZipFile(output) as z:
+            rules = z.read("EPUB/style.css").decode()
+        # The isolated preview cannot load embedded fonts.
+        generated_css = re.sub(r"@font-face \{[^}]*\}\s*", "", rules)
     (work / "preview.html").write_text(preview(output, generated_css), encoding="utf8")
     report.update(
         revision=job["revision"],
@@ -375,11 +450,34 @@ def convert(src, work, job):
         decisions=cfg["decisions"],
         outputs={"epub": {"status": "ready"}},
         options={
-            k: cfg[k] for k in ("mode", "template", "toc", "autoRepair", "outputs")
+            k: cfg.get(k)
+            for k in (
+                "mode",
+                "template",
+                "toc",
+                "autoRepair",
+                "outputs",
+                "removeRunning",
+                "chapters",
+            )
         },
     )
     public_checks(report["checks"], work)
     write(work / "report.json", report)
+
+
+def reason(exc, work):
+    """Name the refusal for the author. Details stay out of the shared state."""
+    job = json.loads((Path(work) / "input.json").read_bytes())
+    code = reasons.code_for(exc, job["format"])
+    native = job["format"] == "epub" and job["config"]["mode"] != TEMPLATE
+    if job["action"] == "analyze" or native:
+        return code
+    if code == "epub_too_large":
+        return "output_too_large"
+    if not isinstance(exc, reasons.Refusal) or code.startswith("epub_"):
+        return "content_check"
+    return code
 
 
 def main():
@@ -389,7 +487,7 @@ def main():
     if digest(src.read_bytes()) != j["checksum"]:
         raise ValueError("Changed source")
     if j["action"] == "analyze":
-        analyze(src, work)
+        analyze(src, work, j.get("language"))
     else:
         convert(src, work, j)
 
@@ -401,5 +499,6 @@ if __name__ == "__main__":
         main()
     except quality.ReviewRequired:
         sys.exit(10)
-    except (ValueError, KeyError, IndexError, ET.XMLSyntaxError, BadZipFile):
+    except (ValueError, KeyError, IndexError, ET.XMLSyntaxError, BadZipFile) as exc:
+        write(Path(sys.argv[1]) / "failure.json", {"code": reason(exc, sys.argv[1])})
         sys.exit(11)

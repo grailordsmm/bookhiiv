@@ -11,6 +11,7 @@ from zipfile import ZIP_DEFLATED, ZIP_STORED, ZipFile
 
 from lxml import etree as E
 
+from .reasons import Refusal
 from .scratch import scratch
 
 MIME = b"application/epub+zip"
@@ -28,16 +29,16 @@ def xml(data):
 
 def archive(source):
     if source.stat().st_size > 50_000_000:
-        raise ValueError("EPUB exceeds input limit")
+        raise Refusal("epub_too_large", "EPUB exceeds input limit")
     with ZipFile(source) as z:
         from .packages import inspect_package
 
         try:
             inspect_package(z)
         except ValueError as exc:
-            raise ValueError("Review locked or unsafe EPUB") from exc
+            raise Refusal("epub_protected", "Review locked or unsafe EPUB") from exc
         if len(z.filelist) > 2000 or sum(i.file_size for i in z.filelist) > 100_000_000:
-            raise ValueError("EPUB exceeds expansion limits")
+            raise Refusal("epub_too_large", "EPUB exceeds expansion limits")
         data = {}
         for i in z.filelist:
             key = i.filename
@@ -49,17 +50,17 @@ def archive(source):
                 or key in data
                 or key == "META-INF/encryption.xml"
             ):
-                raise ValueError("Review locked or unsafe EPUB")
+                raise Refusal("epub_protected", "Review locked or unsafe EPUB")
             if not i.is_dir():
                 data[key] = z.read(i)
         container = xml(data["META-INF/container.xml"])
         roots = container.findall(".//{*}rootfile")
         if len(roots) != 1 or "META-INF/signatures.xml" in data:
-            raise ValueError("Review signed or multiple-rendition EPUB")
+            raise Refusal("epub_protected", "Review signed or multiple-rendition EPUB")
         opf = roots[0].get("full-path")
         version = xml(data[opf]).get("version")
         if version not in ("2.0", "3.0"):
-            raise ValueError("Unsupported EPUB version")
+            raise Refusal("epub_version", "Unsupported EPUB version")
         return data, opf, version
 
 
@@ -161,7 +162,7 @@ def repair(data, opf, path):
             changes.append(f"Resolve navigation case {target} to {match}")
             changed = True
         if changed:
-            data[key] = E.tostring(nav, encoding="utf-8")
+            data[key] = E.tostring(nav.getroottree(), encoding="utf-8")
     for key in sorted(data.keys() - known):
         mime = image_type(data[key])
         if not mime or key.startswith("META-INF/"):
@@ -185,7 +186,7 @@ def repair(data, opf, path):
             changes.append("Register referenced image " + key)
             dirty = True
     if dirty:
-        data[opf] = E.tostring(package, encoding="utf-8")
+        data[opf] = E.tostring(package.getroottree(), encoding="utf-8")
     return changes
 
 
@@ -206,7 +207,8 @@ def audit(before, after, opf):
     for name, data in before.items():
         if name == "mimetype" or data == after[name]:
             continue
-        a, b = xml(data), xml(after[name])
+        # libxml2 canonicalizes a document wrongly when it has a DOCTYPE.
+        a, b = (E.fromstring(E.tostring(xml(d))) for d in (data, after[name]))
         if name == opf:
             for root in (a, b):
                 root.remove(root.find("{*}manifest"))

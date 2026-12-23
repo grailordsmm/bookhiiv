@@ -76,6 +76,8 @@ def snapshot(j):
                 "error",
             )
         },
+        # A failed conversion can start again with other settings.
+        "adjustable": j["state"] == "failed" and bool(j.get("adjustable")),
         "expiresAt": iso(j["deadline"]),
         "progress": None,
     }
@@ -222,6 +224,7 @@ class Store:
             error=None,
             published=None,
             repairReview=False,
+            adjustable=False,
         )
         transition(j, "validating" if action == "analyze" else "formatting")
 
@@ -302,7 +305,7 @@ class Store:
                 elif j.get("lease") and j["heartbeat"] + LEASE <= now:
                     j["error"] = error(
                         "worker_lost",
-                        "Worker stopped. Retry from the saved input.",
+                        "The conversion stopped unexpectedly. Try again.",
                         j["state"],
                         True,
                     )

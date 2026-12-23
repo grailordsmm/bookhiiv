@@ -2,14 +2,24 @@
 
 from dataclasses import dataclass
 from hashlib import sha256
+from io import BytesIO
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from zipfile import ZIP_DEFLATED, ZipFile
 
 from lxml import etree as ET
 
-from ..epub import EP, NS, package_parts, page, write_container
+from ..epub import (
+    EP,
+    NS,
+    accessibility,
+    document,
+    package_parts,
+    page,
+    write_container,
+)
 from ..quality import qualify
+from ..reasons import Refusal
 from .source import open_pdf, png, render
 
 
@@ -19,6 +29,12 @@ class Frame:
     width: int
     height: int
     digest: str
+    kind: str = "png"
+
+
+LIMIT = 48_000_000
+# Resolution and JPEG quality, best first. None keeps the pages lossless.
+STEPS = ((144, None), (144, 88), (108, 85), (96, 78))
 
 
 def verify_fixed(path, frames):
@@ -44,7 +60,7 @@ def verify_fixed(path, frames):
                 or viewport.get("content")
                 != f"width={frame.width}, height={frame.height}"
                 or img is None
-                or img.get("src") != frame.key + ".png"
+                or img.get("src") != f"images/{frame.key}.{frame.kind}"
                 or img.get("width") != str(frame.width)
                 or img.get("height") != str(frame.height)
             ):
@@ -53,13 +69,21 @@ def verify_fixed(path, frames):
                 raise ValueError("Page raster mismatch")
 
 
-def build_fixed(pdf, meta, dest, *, dpi=144):
+def build_fixed(pdf, meta, dest, *, dpi=144, quality=None):
     if dpi not in (96, 108, 144):
         raise ValueError("Unsupported fixed PDF resolution")
     package, spine, item = package_parts(meta)
     md = package.find("metadata")
     ET.SubElement(md, "meta", property="rendition:layout").text = "pre-paginated"
     ET.SubElement(md, "meta", property="rendition:spread").text = "none"
+    accessibility(
+        md,
+        modes=["visual"],
+        sufficient="visual",
+        features=["none"],
+        hazard="none",
+        summary="Every page is a picture of the printed page. The text cannot be resized, searched or read aloud.",
+    )
     nav, body = page(meta.title, meta.language)
     ol = ET.SubElement(
         ET.SubElement(body, NS + "nav", attrib={f"{{{EP}}}type": "toc"}), NS + "ol"
@@ -69,20 +93,27 @@ def build_fixed(pdf, meta, dest, *, dpi=144):
     with ZipFile(dest, "x", compression=ZIP_DEFLATED) as z:
         write_container(z)
         z.writestr(
-            "EPUB/book.css",
-            "html,body{margin:0;padding:0} img{display:block;width:100%;height:auto}",
+            "EPUB/style.css",
+            "html,\nbody {\n  margin: 0;\n  padding: 0;\n}\n\nimg {\n  display: block;\n  width: 100%;\n  height: auto;\n}\n",
         )
         for i in range(len(pdf)):
-            key = f"page{i + 1}"
+            key = f"page-{i + 1}"
             image = render(pdf, i, dpi / 72)
-            data = png(image)
+            data, kind = png(image), "png"
+            if quality:
+                compact = BytesIO()
+                image.convert("RGB").save(compact, "JPEG", quality=quality)
+                if len(compact.getvalue()) < len(data):
+                    data, kind = compact.getvalue(), "jpg"
             w, h = image.size
             total += len(data)
-            if total > 48_000_000:
-                raise ValueError(
-                    "Fixed-layout images exceed the EPUB size budget. Try a lower --fixed-dpi."
+            # Stop early once the remaining pages clearly cannot fit.
+            if total > LIMIT or i >= 4 and total / (i + 1) * len(pdf) > 1.5 * LIMIT:
+                raise Refusal(
+                    "fixed_too_large",
+                    "Fixed-layout images exceed the EPUB size budget. Try a lower --fixed-dpi.",
                 )
-            frames.append(Frame(key, w, h, sha256(data).hexdigest()))
+            frames.append(Frame(key, w, h, sha256(data).hexdigest(), kind))
             label = f"Page {i + 1}"
             doc, body = page(label, meta.language)
             ET.SubElement(
@@ -94,31 +125,49 @@ def build_fixed(pdf, meta, dest, *, dpi=144):
             ET.SubElement(
                 body,
                 NS + "img",
-                src=key + ".png",
+                src=f"images/{key}.{kind}",
                 alt=label,
                 width=str(w),
                 height=str(h),
             )
             item(key, key + ".xhtml")
-            item("img" + key, key + ".png", "image/png")
+            item(
+                f"image-{i + 1}",
+                f"images/{key}.{kind}",
+                "image/png" if kind == "png" else "image/jpeg",
+            )
             ET.SubElement(spine, "itemref", idref=key)
             ET.SubElement(
                 ET.SubElement(ol, NS + "li"), NS + "a", href=key + ".xhtml"
             ).text = label
-            z.writestr("EPUB/" + key + ".png", data)
-            z.writestr("EPUB/" + key + ".xhtml", ET.tostring(doc, encoding="utf-8"))
-        z.writestr("EPUB/nav.xhtml", ET.tostring(nav, encoding="utf-8"))
-        z.writestr("EPUB/content.opf", ET.tostring(package, encoding="utf-8"))
+            z.writestr(f"EPUB/images/{key}.{kind}", data)
+            z.writestr("EPUB/" + key + ".xhtml", document(doc))
+        z.writestr("EPUB/nav.xhtml", document(nav))
+        z.writestr("EPUB/content.opf", document(package, ""))
     return frames
 
 
-def fixed(path, output, *, auto=True, stage=None, dpi=144, **kwargs):
+def fixed(path, output, *, auto=True, stage=None, dpi=None, **kwargs):
+    """Use the best quality that fits, or exactly the resolution asked for."""
     with (
         open_pdf(path, **kwargs) as (pdf, _, source, meta),
         TemporaryDirectory(dir=Path(output).parent) as folder,
     ):
         dest = Path(folder) / "fixed.epub"
-        frames = build_fixed(pdf, meta, dest, dpi=dpi)
+        steps = [(dpi, None)] if dpi else STEPS
+        for scale, quality in steps:
+            try:
+                frames = build_fixed(pdf, meta, dest, dpi=scale, quality=quality)
+                break
+            except Refusal as exc:
+                if exc.code != "fixed_too_large" or (scale, quality) == steps[-1]:
+                    raise
+                dest.unlink()
+        warnings = ["Each page is a picture, so the text can’t be searched or resized."]
+        if (scale, quality) != steps[0]:
+            warnings.append(
+                "The page pictures were compressed so that the EPUB stays under 50 MB. Zoom in on the preview to check fine print."
+            )
         result = qualify(
             dest,
             output,
@@ -137,9 +186,8 @@ def fixed(path, output, *, auto=True, stage=None, dpi=144, **kwargs):
             "layout": "fixed",
             "pdfEngine": "docling-parse",
             "pages": len(frames),
-            "dpi": dpi,
+            "dpi": scale,
             "ocrPages": [],
-            "warnings": [
-                "Image-based pages lack searchable text and text reflow. Review accessibility before publication."
-            ],
+            "imageQuality": quality,
+            "warnings": warnings,
         }

@@ -146,8 +146,12 @@ def test_paginated_export(tmp_path, fmt):
         assert (
             len(ET.fromstring(z.read("EPUB/content.opf")).findall(".//{*}itemref")) == 5
         )
-        for i, kind in enumerate(("titlepage", "copyright-page", "dedication"), 1):
-            body = ET.fromstring(z.read(f"EPUB/c{i}.xhtml")).find("{*}body")
+        for name, kind in (
+            ("title-page", "titlepage"),
+            ("copyright", "copyright-page"),
+            ("dedication", "dedication"),
+        ):
+            body = ET.fromstring(z.read(f"EPUB/{name}.xhtml")).find("{*}body")
             assert body.get("{http://www.idpf.org/2007/ops}type") == kind
     direct = tmp_path / "direct.epub"
     # Preserve uses the metadata confirmed in Configure without inferring roles.
@@ -155,9 +159,10 @@ def test_paginated_export(tmp_path, fmt):
     book.metadata.author = "Emily Carter"
     assert convert(book, "preserve", direct)["epubcheck"] == "passed"
     with ZipFile(direct) as z:
-        assert b"word-break" in z.read("EPUB/book.css")
-        assert z.read("EPUB/c1.xhtml").count(b"word-break") == 5
-        assert "EPUB/c2.xhtml" not in z.namelist()
+        assert b"word-break" in z.read("EPUB/style.css")
+        pages = [n for n in z.namelist() if n.endswith(".xhtml") and "nav" not in n]
+        assert len(pages) == 1
+        assert z.read(pages[0]).count(b"word-break") == 5
 
 
 def test_inherited_breaks_and_legal_prose(tmp_path):
@@ -193,14 +198,15 @@ def test_inherited_breaks_and_legal_prose(tmp_path):
     assert book.source.wordLayout.breakBefore == 3
 
 
-def test_complex_margin_requires_review(tmp_path):
+def test_complex_margin_is_left_out(tmp_path):
     doc = Document()
     doc.add_paragraph("Some prose.")
     doc.sections[0].header.add_table(1, 1, Pt(300))
     path = tmp_path / "table.docx"
     doc.save(path)
-    with pytest.raises(ValueError, match="complex Word header"):
-        extract(path, language="en")
+    book = extract(path, language="en")
+    assert [r.text for b in book.blocks() for r in b.runs] == ["Some prose."]
+    assert "print_margins" in {w.code for w in book.warnings}
 
 
 def test_vertical_title_page(tmp_path):

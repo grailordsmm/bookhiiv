@@ -184,10 +184,10 @@ def test_fixed_geometry(corpus, name, tmp_path, monkeypatch):
         with ZipFile(dest) as z:
             for i, frame in enumerate(frames):
                 original = render(pdf, i, 2)
-                packaged = Image.open(BytesIO(z.read(f"EPUB/page{i + 1}.png")))
+                packaged = Image.open(BytesIO(z.read(f"EPUB/images/page-{i + 1}.png")))
                 assert packaged.size == (frame.width, frame.height) == original.size
                 assert ImageChops.difference(original, packaged).getbbox() is None
-                assert ET.fromstring(z.read(f"EPUB/page{i + 1}.xhtml")).find(
+                assert ET.fromstring(z.read(f"EPUB/page-{i + 1}.xhtml")).find(
                     ".//{*}img"
                 ).get("width") == str(original.width)
 
@@ -310,6 +310,34 @@ def test_raised_ordinal(tmp_path):
     )
 
 
+def test_fixed_lowers_quality_until_it_fits(corpus, tmp_path, monkeypatch):
+    from backend.pdf import fixed as module
+    from backend.reasons import Refusal
+
+    calls = []
+
+    def build(pdf, meta, dest, *, dpi, quality):
+        calls.append((dpi, quality))
+        if dpi > 108:
+            dest.touch()
+            raise Refusal("fixed_too_large")
+        return build_fixed(pdf, meta, dest, dpi=dpi, quality=quality)
+
+    monkeypatch.setattr(module, "build_fixed", build)
+    monkeypatch.setattr(
+        module, "qualify", lambda src, out, *, verify, **_: verify(src) or {"gates": {}}
+    )
+    options = {"title": "Tide", "author": "Lee", "language": "en"}
+    result = module.fixed(corpus / "illustrated.pdf", tmp_path / "a.epub", **options)
+    assert (result["dpi"], result["imageQuality"]) == (108, 85)
+    assert any("compressed" in w for w in result["warnings"])
+    monkeypatch.setattr(module, "LIMIT", 10)
+    monkeypatch.setattr(module, "build_fixed", build_fixed)
+    with pytest.raises(Refusal) as caught:
+        module.fixed(corpus / "illustrated.pdf", tmp_path / "b.epub", **options)
+    assert caught.value.code == "fixed_too_large"
+
+
 def test_reduced_fixed_resolution(corpus, tmp_path):
     dest = tmp_path / "small.epub"
     with open_pdf(corpus / "novel.pdf", language="en") as (pdf, _, src, meta):
@@ -393,12 +421,11 @@ def test_illustrated_opener_and_ruled_folios(tmp_path, monkeypatch):
     build(book, "preserve", path)
     compare(book, path, "preserve")
     with ZipFile(path) as z:
-        body = ET.fromstring(z.read("EPUB/c1.xhtml")).find("{*}body")
-        assert body[0].get("class") == "chapter-title heading"
-        assert body[0].get("id") == book.toc[0].target
-        assert all("id" not in el.attrib for el in body[1:])
+        body = ET.fromstring(z.read("EPUB/chapter-1.xhtml")).find("{*}body")
+        assert body[0].get("class") == "chapter-title"
+        assert all("id" not in el.attrib for el in body)
         assert len({el.get("class") for el in body[2:]}) == 1
-        assert b"overflow-wrap:anywhere" in z.read("EPUB/book.css")
+        assert b"overflow-wrap: anywhere" in z.read("EPUB/style.css")
 
 
 def test_quote_restoration_requires_matching_context():
@@ -430,16 +457,16 @@ def test_publication_rows_and_edition_cells(tmp_path):
     build(book, "preserve", target)
     compare(book, target, "preserve")
     with ZipFile(target) as z:
-        body = ET.fromstring(z.read("EPUB/c1.xhtml")).find("{*}body")
+        body = ET.fromstring(z.read("EPUB/copyright.xhtml")).find("{*}body")
         assert body.get(f"{{{EP}}}type") == "copyright-page"
         assert len(body.findall(".//{*}br")) == 2
         assert "www.example.org" in "".join(body.itertext())
         rows = body.findall("./{*}table/{*}tr")
-        assert [["".join(c.itertext()) for c in row] for row in rows] == [
+        assert [["".join(c.itertext()).strip() for c in row] for row in rows] == [
             ["ISBN-13:", "978-0-306-40615-7", "[Print]"],
             ["", "978-0-306-40616-4", "[Digital]"],
         ]
-        assert body[-1].get("class") == "revision paragraph"
+        assert body[-1].get("class") == "revision"
         opf = ET.fromstring(z.read("EPUB/content.opf"))
         assert opf.get("version") == "3.0"
         assert opf.find(".//{*}identifier").get("id") == opf.get("unique-identifier")

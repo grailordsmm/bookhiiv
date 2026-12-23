@@ -10,14 +10,16 @@ from zipfile import BadZipFile, ZipFile
 
 from docx import Document
 from docx.enum.section import WD_SECTION
-from docx.enum.text import WD_BREAK
+from docx.enum.text import WD_BREAK, WD_LINE_SPACING
+from docx.image.exceptions import UnexpectedEndOfFileError, UnrecognizedImageError
 from docx.oxml import OxmlElement, parse_xml
 from docx.oxml.ns import qn
+from docx.shared import Length, Pt, RGBColor
 from docx.table import Table
 from docx.text.paragraph import Paragraph
 from docx.text.run import Run as WordRun
 from lxml import etree as ET
-from PIL import Image
+from PIL import Image, UnidentifiedImageError
 
 from .model import (
     Asset,
@@ -32,26 +34,42 @@ from .model import (
     Style,
     WordLayout,
 )
+from .reasons import Refusal
 from .word_chapters import NUMBER, combine_headings
 from .word_layout import cached_contents, inspect_margins, positioned, section_settings
+from .word_simplify import NOTICES, Simplifier, w
 
 CHAPTER = re.compile(NUMBER.pattern + r"(?:\b.*)?", re.IGNORECASE)
 
 
+LIST_FORMATS = {
+    "decimal": "decimal",
+    "decimalZero": "decimal",
+    "lowerLetter": "lower-alpha",
+    "upperLetter": "upper-alpha",
+    "lowerRoman": "lower-roman",
+    "upperRoman": "upper-roman",
+}
+
+
 def preflight(path):
     if path.suffix.lower() != ".docx" or path.stat().st_size > 50_000_000:
-        raise ValueError("Expected a DOCX up to 50 MB")
+        raise Refusal("word_too_large", "Expected a DOCX up to 50 MB")
     try:
         with ZipFile(path) as z:
             from .packages import inspect_package
 
-            inspect_package(z)
-            names = set()
             if (
                 len(z.filelist) > 2000
                 or sum(i.file_size for i in z.filelist) > 100_000_000
             ):
-                raise ValueError("DOCX exceeds expansion limits")
+                raise Refusal("word_too_large", "DOCX exceeds expansion limits")
+            try:
+                # Embedded workbooks and objects are never opened or copied.
+                inspect_package(z, opaque="word/embeddings/")
+            except ValueError as exc:
+                raise Refusal("word_unsafe", str(exc)) from exc
+            names = set()
             for entry in z.filelist:
                 name = entry.filename
                 if (
@@ -61,32 +79,47 @@ def preflight(path):
                     or ".." in PurePosixPath(name).parts
                     or entry.flag_bits & 1
                 ):
-                    raise ValueError("Unsafe archive member")
+                    raise Refusal("word_unsafe", "Unsafe archive member")
                 names.add(name)
-                if name.startswith("word/comments") or name.lower().endswith(".bin"):
-                    raise ValueError(f"Review unsupported part {name}")
                 if name.endswith((".xml", ".rels")):
                     root = ET.fromstring(
                         z.read(name),
                         ET.XMLParser(resolve_entities=False, no_network=True),
                     )
                     if root.getroottree().docinfo.doctype:
-                        raise ValueError("Unsupported XML doctype")
-                    if name.endswith(".rels") and root.xpath(
-                        '//*[@TargetMode="External" and not(contains(@Type,"/hyperlink"))]'
-                    ):
-                        raise ValueError("Review external references")
-            if "word/document.xml" not in names:
-                raise ValueError("Missing Word document")
+                        raise Refusal("word_unsafe", "Unsupported XML doctype")
+            if not any(re.fullmatch(r"word/document\d*\.xml", n) for n in names):
+                raise Refusal("word_damaged", "Missing Word document")
     except (BadZipFile, ET.XMLSyntaxError) as exc:
-        raise ValueError("Invalid DOCX package") from exc
+        raise Refusal("word_damaged", "Invalid DOCX package") from exc
+
+
+def document(path):
+    try:
+        return Document(path)
+    except (KeyError, ValueError, AttributeError, OSError) as exc:
+        raise Refusal("word_damaged", "Unreadable DOCX parts") from exc
+
+
+def language_of(path):
+    """Read the language Word stored for the default text, such as es or de."""
+    preflight(Path(path))
+    doc = document(path)
+    for node in doc.styles.element.xpath(
+        './w:style[@w:type="paragraph" and @w:default="1"]/w:rPr/w:lang/@w:val'
+        "|./w:docDefaults/w:rPrDefault/w:rPr/w:lang/@w:val"
+    )[::-1]:
+        found = re.fullmatch(r"([a-zA-Z]{2,3})(?:-[a-zA-Z0-9]{1,8})*", node)
+        if found:
+            return found[1].lower()
+    return None
 
 
 def ancestry(style):
     seen = set()
     while style:
         if style.style_id in seen:
-            raise ValueError("Cyclic Word style")
+            raise Refusal("word_structure", "Cyclic Word style")
         seen.add(style.style_id)
         yield style
         style = style.base_style
@@ -113,6 +146,14 @@ def paragraph_style(p):
     line = first(formats, "line_spacing")
     fonts = [s.font for s in ancestry(p.style)]
     size = first(fonts, "size")
+    rule = first(formats, "line_spacing_rule")
+    ratio = line if isinstance(line, float) else None
+    if isinstance(line, Length):
+        ratio = round(line.pt / (size.pt if size else 12), 2)
+        if rule == WD_LINE_SPACING.AT_LEAST:
+            ratio = max(ratio, 1.2)
+        # An exact height below the text size clips on screens.
+        ratio = min(4, max(1, ratio))
     return Style(
         fontFamily=first(fonts, "name"),
         sizePt=size.pt if size else None,
@@ -122,54 +163,264 @@ def paragraph_style(p):
         leftIndentPt=pt("left_indent"),
         beforePt=pt("space_before"),
         afterPt=pt("space_after"),
-        lineHeight=line if isinstance(line, float) else None,
+        lineHeight=ratio or None,
+        rightIndentPt=pt("right_indent"),
+        color=text_color(fonts),
+        allCaps=True if first(fonts, "all_caps") else None,
     )
+
+
+def text_color(fonts):
+    """Keep readable text colors. Black and near-white follow the reader's theme."""
+    for font in fonts:
+        node = font.element.find(f"{qn('w:rPr')}/{qn('w:color')}")
+        value = node.get(qn("w:val")) if node is not None else None
+        if not value:
+            continue
+        if not re.fullmatch("[0-9A-Fa-f]{6}", value):
+            return None
+        channels = [int(value[i : i + 2], 16) / 255 for i in (0, 2, 4)]
+        light = [
+            c / 12.92 if c <= 0.04045 else ((c + 0.055) / 1.055) ** 2.4
+            for c in channels
+        ]
+        luminance = sum(a * b for a, b in zip((0.2126, 0.7152, 0.0722), light))
+        if max(channels) < 0.12 or 1.05 / (luminance + 0.05) < 3:
+            return None
+        return "#" + value.lower()
+    return None
 
 
 def check_children(element, allowed):
     tags = {qn("w:" + tag) for tag in allowed.split()}
     for child in element:
         if child.tag not in tags:
-            raise ValueError(
-                f"Review unsupported Word element {ET.QName(child).localname}"
+            raise Refusal(
+                "word_structure",
+                f"Review unsupported Word element {ET.QName(child).localname}",
             )
 
 
-def normalize(path, directory):
-    """Use HWPF's read-only binary parser, then map prose into the shared adapter."""
-    from docx.shared import Pt
+DOC_MARKERS = {
+    "0": "decimal",
+    "1": "upperRoman",
+    "2": "lowerRoman",
+    "3": "upperLetter",
+    "4": "lowerLetter",
+    "22": "decimalZero",
+    "23": "bullet",
+    "255": "none",
+}
 
+
+def element(name, parent=None, **values):
+    el = OxmlElement("w:" + name)
+    for key, value in values.items():
+        el.set(w(key), str(value))
+    if parent is not None:
+        parent.append(el)
+    return el
+
+
+def read_doc(path, directory):
+    """Run HWPF's read-only binary parser. It never starts a desktop application."""
     root = Path(__file__).resolve().parents[1]
     jars = root / ".tools" / "poi"
     if not jars.exists():
-        raise ValueError("Run python tools/install_poi.py before importing DOC")
+        raise Refusal("doc_setup", "Run python tools/install_poi.py for DOC files")
     xml = Path(directory) / "prose.xml"
-    result = subprocess.run(
-        [
-            "java",
-            "-Djava.awt.headless=true",
-            "-Xmx384m",
-            "-cp",
-            str(jars / "*"),
-            str(root / "tools" / "ReadDoc.java"),
-            str(path.resolve()),
-            str(xml),
-        ],
-        timeout=60,
-        capture_output=True,
-        check=False,
-    )
-    if result.returncode:
-        raise ValueError(
-            "Apache POI could not safely read this DOC. Review complex objects, protection or damaged content and supply a DOCX."
+    try:
+        result = subprocess.run(
+            [
+                "java",
+                "-Djava.awt.headless=true",
+                "-Xmx384m",
+                "-cp",
+                str(jars / "*"),
+                str(root / "tools" / "ReadDoc.java"),
+                str(path.resolve()),
+                str(xml),
+            ],
+            timeout=60,
+            capture_output=True,
+            check=False,
         )
-    source = ET.parse(
-        xml, ET.XMLParser(resolve_entities=False, no_network=True)
+    except FileNotFoundError as exc:
+        raise Refusal("doc_setup", "Java is missing") from exc
+    except subprocess.TimeoutExpired as exc:
+        raise Refusal("doc_damaged", "Apache POI timed out") from exc
+    if result.returncode == 3:
+        raise Refusal("doc_notes")
+    if result.returncode:
+        raise Refusal("doc_damaged", "Apache POI could not safely read this DOC")
+    return ET.parse(
+        xml, ET.XMLParser(resolve_entities=False, no_network=True, huge_tree=True)
     ).getroot()
+
+
+def normalize(path, directory):
+    """Rebuild binary DOC records as DOCX, then let the shared adapter apply its rules."""
+    source = read_doc(path, directory)
     doc = Document()
-    doc.core_properties.author = source.get("author", "")
-    doc.core_properties.title = source.get("title", "")
+    doc.core_properties.author = source.get("author", "")[:255]
+    doc.core_properties.title = source.get("title", "")[:255]
     styles = {s.name.lower(): s.name for s in doc.styles if s.type == 1}
+    notices = {n.get("code") for n in source.iter("notice")}
+    numbering = doc.part.numbering_part.element
+    lists = {}
+
+    def number(p, node):
+        """Give each list its own definition, one marker format per level."""
+        ident = node.get("list")
+        fmt = DOC_MARKERS.get(node.get("marker"))
+        if not ident or fmt == "none":
+            return
+        if fmt is None:
+            notices.add("changed_list")
+            fmt = "bullet"
+        if ident not in lists:
+            key = 1000 + len(lists)
+            abstract = element("abstractNum", abstractNumId=key)
+            numbering.insert(0, abstract)
+            num = element("num", numbering, numId=key)
+            element("abstractNumId", num, val=key)
+            lists[ident] = key, abstract
+        key, abstract = lists[ident]
+        level = node.get("level")
+        if not any(lvl.get(w("ilvl")) == level for lvl in abstract):
+            element("numFmt", element("lvl", abstract, ilvl=level), val=fmt)
+        props = p._p.get_or_add_pPr().get_or_add_numPr()
+        props.get_or_add_ilvl().val = int(level)
+        props.get_or_add_numId().val = key
+
+    def fill(p, node):
+        p.style = styles.get(node.get("style", "").lower(), "Normal")
+        fmt = p.paragraph_format
+        fmt.page_break_before = node.get("pageBefore") == "true"
+        for key, name in (
+            ("first_line_indent", "indent"),
+            ("space_before", "before"),
+            ("space_after", "after"),
+        ):
+            setattr(fmt, key, Pt(int(node.get(name)) / 20))
+        if "list" not in node.attrib:
+            for key, name in (("left_indent", "left"), ("right_indent", "right")):
+                if int(node.get(name)):
+                    setattr(fmt, key, Pt(int(node.get(name)) / 20))
+        p.alignment = int(node.get("align")) if int(node.get("align")) < 4 else 3
+        number(p, node)
+        for child in node:
+            if child.tag == "page":
+                p.add_run().add_break(WD_BREAK.PAGE)
+            elif child.tag == "field":
+                element("fldChar", p.add_run()._r, fldCharType=child.get("type"))
+            elif child.tag == "instruction":
+                element("instrText", p.add_run()._r).text = child.text
+            elif child.tag == "bookmark":
+                element("bookmarkStart", p._p, name=child.get("name"), id=0)
+            elif child.tag == "symbol":
+                element(
+                    "sym",
+                    p.add_run()._r,
+                    char=child.get("char"),
+                    font=child.get("font"),
+                )
+            elif child.tag == "picture":
+                try:
+                    shape = p.add_run().add_picture(
+                        BytesIO((Path(directory) / child.get("file")).read_bytes())
+                    )
+                except (UnrecognizedImageError, UnexpectedEndOfFileError, OSError):
+                    notices.add("changed_picture_format")
+                    continue
+                if child.get("alt"):
+                    shape._inline.docPr.set("descr", child.get("alt"))
+            elif child.tag == "run":
+                add_text(p, child)
+
+    def add_text(p, child):
+        run = p.add_run(child.text)
+        for key in (
+            "bold",
+            "italic",
+            "underline",
+            "strike",
+            "small_caps",
+            "all_caps",
+            "hidden",
+            "superscript",
+            "subscript",
+        ):
+            if child.get(key):
+                setattr(run.font, key, True)
+        if child.get("font"):
+            run.font.name = child.get("font")
+        if int(child.get("size")) > 0:
+            run.font.size = Pt(int(child.get("size")) / 2)
+        if child.get("color"):
+            # Word stores the color bytes as blue, green, red.
+            value = int(child.get("color")) & 0xFFFFFF
+            run.font.color.rgb = RGBColor(
+                value & 255, value >> 8 & 255, value >> 16 & 255
+            )
+        for key, tag in (("deleted", "del"), ("inserted", "ins")):
+            if child.get(key):
+                holder = element(tag)
+                run._r.addprevious(holder)
+                holder.append(run._r)
+                break
+
+    def fill_table(node):
+        # Equal column edges line up across rows. Word lets them drift slightly.
+        edges = []
+        for value in sorted(
+            {
+                edge
+                for cell in node.iter("cell")
+                for left in [int(cell.get("left"))]
+                for edge in (left, left + int(cell.get("width")))
+            }
+        ):
+            if not edges or value - edges[-1] > 40:
+                edges.append(value)
+
+        def column(value):
+            return min(range(len(edges)), key=lambda i: abs(edges[i] - value))
+
+        table = element("tbl", element("body"))
+        for row in node:
+            tr = element("tr", table)
+            if row.get("header"):
+                element("tblHeader", element("trPr", tr))
+            last = None
+            at = 0
+            for cell in row:
+                left = int(cell.get("left"))
+                right = column(left + int(cell.get("width")))
+                span = max(1, right - max(at, column(left)))
+                at = max(at, column(left)) + span
+                if cell.get("covered") and last is not None:
+                    last[1] += span
+                    target = last[0]
+                else:
+                    target = element("tc", tr)
+                    last = [target, span, cell]
+                    element("tcPr", target)
+                props = target.find(w("tcPr"))
+                for old in list(props):
+                    props.remove(old)
+                if last[1] > 1:
+                    element("gridSpan", props, val=last[1])
+                if last[2].get("tall"):
+                    element("vMerge", props, val="restart")
+                elif last[2].get("below"):
+                    element("vMerge", props)
+                for child in cell.iter("p"):
+                    fill(Paragraph(element("p", target), doc), child)
+                if target.find(w("p")) is None:
+                    element("p", target)
+        doc.element.body.insert(len(doc.element.body) - 1, table)
+
     section = None
     for node in source:
         if node.tag == "section":
@@ -181,51 +432,29 @@ def normalize(path, directory):
             section.different_first_page_header_footer = node.get("first") == "true"
             props = section._sectPr
             for name in ("pgNumType", "vAlign"):
-                for old in props.findall(qn("w:" + name)):
+                for old in props.findall(w(name)):
                     props.remove(old)
-            number = OxmlElement("w:pgNumType")
-            fmt = {
-                "0": "decimal",
-                "1": "upperRoman",
-                "2": "lowerRoman",
-                "3": "upperLetter",
-                "4": "lowerLetter",
-            }.get(node.get("format"))
-            if fmt:
-                number.set(qn("w:fmt"), fmt)
+            number_type = element("pgNumType", props)
+            fmt = DOC_MARKERS.get(node.get("format"))
+            if fmt in (
+                "decimal",
+                "upperRoman",
+                "lowerRoman",
+                "upperLetter",
+                "lowerLetter",
+            ):
+                number_type.set(w("fmt"), fmt)
             if node.get("restart"):
-                number.set(qn("w:start"), node.get("restart"))
-            props.append(number)
-            align = OxmlElement("w:vAlign")
-            align.set(
-                qn("w:val"),
-                {"0": "top", "1": "center", "2": "both", "3": "bottom"}.get(
-                    node.get("vertical"), "top"
-                ),
-            )
-            props.append(align)
-            continue
-        p = doc.add_paragraph(style=styles.get(node.get("style", "").lower(), "Normal"))
-        fmt = p.paragraph_format
-        fmt.page_break_before = node.get("pageBefore") == "true"
-        fmt.first_line_indent = Pt(int(node.get("indent")) / 20)
-        fmt.space_before = Pt(int(node.get("before")) / 20)
-        fmt.space_after = Pt(int(node.get("after")) / 20)
-        p.alignment = int(node.get("align"))
-        for child in node:
-            if child.tag == "page":
-                p.add_run().add_break(WD_BREAK.PAGE)
-                continue
-            run = p.add_run(child.text)
-            for key in ["bold", "italic", "underline"]:
-                setattr(run, key, child.get(key) == "true")
-            if child.get("font"):
-                run.font.name = child.get("font")
-            if int(child.get("size")) > 0:
-                run.font.size = Pt(int(child.get("size")) / 2)
+                number_type.set(w("start"), node.get("restart"))
+            vertical = {"0": "top", "1": "center", "2": "both", "3": "bottom"}
+            element("vAlign", props, val=vertical.get(node.get("vertical"), "top"))
+        elif node.tag == "table":
+            fill_table(node)
+        elif node.tag == "p":
+            fill(doc.add_paragraph(), node)
     dest = Path(directory) / "prose.docx"
     doc.save(dest)
-    return dest, source.attrib
+    return dest, source.attrib, sorted(notices)
 
 
 def extract(
@@ -238,9 +467,9 @@ def extract(
                 f.read(8) != bytes.fromhex("d0cf11e0a1b11ae1")
                 or path.stat().st_size > 50_000_000
             ):
-                raise ValueError("Expected a legacy Word binary")
+                raise Refusal("doc_damaged", "Expected a legacy Word binary")
         with TemporaryDirectory() as temp:
-            normalized, attrs = normalize(path, temp)
+            normalized, attrs, notices = normalize(path, temp)
             book = extract(
                 normalized,
                 language=language,
@@ -259,6 +488,14 @@ def extract(
             obj.sourceRef = "normalized/" + obj.sourceRef
         from .model import WarningItem
 
+        known = {item.code for item in book.warnings}
+        for code in notices:
+            if code not in known:
+                book.warnings.append(
+                    WarningItem(
+                        code=code, sourceRef=book.source.id, message=NOTICES[code]
+                    )
+                )
         if attrs.get("margins") == "true":
             book.source.wordLayout.legacyMargins = True
             book.source.wordLayout.pageFields += int(attrs.get("fields", "0"))
@@ -278,7 +515,15 @@ def extract(
         )
         return book
     preflight(path)
-    doc = Document(path)
+    doc = document(path)
+    simplified = []
+
+    def changed(code, ref, message=None):
+        simplified.append(
+            {"code": code, "sourceRef": ref, "message": message or NOTICES[code]}
+        )
+
+    Simplifier(doc.part, "word/document.xml", changed).run(doc.element.body)
     saved_toc = cached_contents(doc)
     check_children(doc.element.body, "p sectPr tbl")
     meta = Metadata(
@@ -288,7 +533,7 @@ def extract(
         publisher=publisher,
         isbn=isbn,
     )
-    sections, styles, toc, warnings = [], {}, [], []
+    sections, styles, toc, warnings = [], {}, [], simplified
     if saved_toc:
         warnings.append(
             {
@@ -303,34 +548,69 @@ def extract(
     layout = WordLayout(sections=section_settings(doc))
     with ZipFile(path) as z:
         inspect_margins(z, layout, warnings)
-        for kind in ["footnote", "endnote"]:
+    stories = {
+        rel.reltype.rsplit("/", 1)[-1].removesuffix("s"): rel.target_part
+        for rel in doc.part.rels.values()
+        if not rel.is_external
+    }
+    with ZipFile(path) as z:
+        for kind in ("footnote", "endnote"):
             name = f"word/{kind}s.xml"
-            if name in z.namelist():
-                for entry in parse_xml(z.read(name)):
-                    if entry.get(qn("w:type"), "normal") == "normal":
-                        notes[kind + entry.get(qn("w:id"))] = entry
+            part = stories.get(kind, doc.part)
+            if kind in stories:
+                blob = part.blob
+            elif name in z.namelist():
+                blob = z.read(name)
+            else:
+                continue
+            simplifier = Simplifier(part, name, changed)
+            for entry in parse_xml(blob):
+                if (
+                    entry.tag == w(kind)
+                    and entry.get(w("type"), "normal") == "normal"
+                    and entry.get(w("id"))
+                ):
+                    simplifier.run(entry)
+                    notes[kind + entry.get(w("id"))] = entry
 
     def asset(data, ref, alt):
         if len(data) > 50_000_000:
-            raise ValueError("Image too large")
-        with Image.open(BytesIO(data)) as img:
-            suffix = {"JPEG": "jpg", "PNG": "png", "GIF": "gif"}.get(img.format)
-            if not suffix or img.width * img.height > 40_000_000:
-                raise ValueError("Unsupported image format or dimensions")
-            img.verify()
-            key = sha256(data).hexdigest() + "." + suffix
-            files[key] = data
-            a = Asset(
-                id="img" + str(len(assets) + 1),
-                key=key,
-                mediaType=Image.MIME[img.format],
-                width=img.width,
-                height=img.height,
-                alt=alt,
-                sourceRef=ref,
-            )
-            assets.append(a)
-            return a.id
+            raise Refusal("word_image", "Image too large")
+        try:
+            with Image.open(BytesIO(data)) as img:
+                if img.width * img.height > 40_000_000:
+                    raise Refusal("word_image", "Unsupported image dimensions")
+                kind = "JPEG" if img.format == "MPO" else img.format
+                if kind in ("TIFF", "BMP", "WEBP", "DIB", "PPM"):
+                    # Lossless copy, because eBooks cannot show these formats.
+                    clean = BytesIO()
+                    mode = "RGBA" if "A" in img.getbands() else "RGB"
+                    img.convert(mode).save(clean, "PNG")
+                    data, kind = clean.getvalue(), "PNG"
+                elif kind in ("JPEG", "PNG", "GIF"):
+                    img.verify()
+                else:
+                    raise UnidentifiedImageError(kind)
+                size = img.size
+        except (Image.DecompressionBombError, SyntaxError) as exc:
+            raise Refusal("word_image", "Unreadable image") from exc
+        key = (
+            sha256(data).hexdigest()
+            + "."
+            + {"JPEG": "jpg", "PNG": "png", "GIF": "gif"}[kind]
+        )
+        files[key] = data
+        a = Asset(
+            id="img" + str(len(assets) + 1),
+            key=key,
+            mediaType=Image.MIME[kind],
+            width=size[0],
+            height=size[1],
+            alt=alt,
+            sourceRef=ref,
+        )
+        assets.append(a)
+        return a.id
 
     if cover:
         meta.coverAssetId = asset(Path(cover).read_bytes(), "cover", meta.title)
@@ -356,13 +636,15 @@ def extract(
             anchors[mark.get(qn("w:name"))] = ident
         drawings = p._p.xpath(".//w:drawing")
         if drawings:
-            if text or len(drawings) != 1 or p._p.xpath(".//wp:anchor") or role:
-                raise ValueError(f"Review positioned or mixed drawing at {ref}")
-            blips = p._p.xpath(".//a:blip")
-            if len(blips) != 1:
-                raise ValueError("Review drawing")
-            data = doc.part.related_parts[blips[0].get(qn("r:embed"))].blob
+            rel = p._p.xpath(".//a:blip")[0].get(qn("r:embed"))
             alt = p._p.xpath(".//wp:docPr/@descr")
+            try:
+                picture = asset(
+                    doc.part.related_parts[rel].blob, ref, alt[0] if alt else None
+                )
+            except (UnidentifiedImageError, OSError, KeyError):
+                changed("changed_picture_format", ref)
+                return Block(id=ident, style=style, type="paragraph", sourceRef=ref)
             if not alt:
                 warnings.append(
                     {
@@ -371,12 +653,7 @@ def extract(
                         "message": "Review image alternative text",
                     }
                 )
-            return Block(
-                id=ident,
-                sourceRef=ref,
-                type="image",
-                assetId=asset(data, ref, alt[0] if alt else None),
-            )
+            return Block(id=ident, sourceRef=ref, type="image", assetId=picture)
         match = re.fullmatch(r"Heading ([1-6])", style_name, re.IGNORECASE)
         level = int(match[1]) if match and text and not role else None
         if (
@@ -385,6 +662,7 @@ def extract(
             and p._p not in saved_toc
             and len(text) < 100
             and CHAPTER.fullmatch(text)
+            and not re.search(r"\s[a-zà-ÿ][^\s]*[.,;]$", text)
             and not re.search(r"(?:\t|\.{2,}|…+)\s*\d+$", text)
         ):
             level = 1
@@ -414,10 +692,8 @@ def extract(
             bookmark = None
             if child.tag == qn("w:hyperlink"):
                 check_children(child, "r proofErr")
-                rel = child.get(qn("r:id"))
-                if rel:
-                    link = p.part.rels[rel].target_ref
-                else:
+                link = child.get("href")
+                if not link:
                     bookmark = child.get(qn("w:anchor"))
                 elements = child.xpath("./w:r")
             else:
@@ -427,8 +703,6 @@ def extract(
                     element,
                     "rPr t br cr tab lastRenderedPageBreak footnoteReference footnoteRef endnoteReference endnoteRef",
                 )
-                if element.xpath('./w:br[@w:type="page" or @w:type="column"]'):
-                    raise ValueError(f"Review explicit page or column break at {ref}")
                 r = WordRun(element, p)
                 # Identical run properties within the same paragraph style resolve alike.
                 run_key = (
@@ -441,13 +715,12 @@ def extract(
                         *(s.font for s in ancestry(r.style)),
                         *(s.font for s in ancestry(p.style)),
                     ]
-                    if any(
-                        first(fonts, k) for k in ("hidden", "strike", "double_strike")
-                    ):
-                        raise ValueError(f"Review hidden or struck text at {ref}")
+                    hidden = bool(first(fonts, "hidden"))
                     marks = [
                         name
                         for key, name in (
+                            ("strike", "strike"),
+                            ("double_strike", "strike"),
                             ("bold", "bold"),
                             ("italic", "italic"),
                             ("underline", "underline"),
@@ -457,22 +730,37 @@ def extract(
                         )
                         if first(fonts, key)
                     ]
-                    mark_cache[run_key] = marks
-                marks = mark_cache[run_key]
+                    if marks.count("strike") > 1:
+                        marks.remove("strike")
+                    direct_fonts = [r.font, *(s.font for s in ancestry(r.style))]
+                    mark_cache[run_key] = (
+                        hidden,
+                        marks,
+                        text_color(direct_fonts),
+                        True if first(direct_fonts, "all_caps") else None,
+                    )
+                hidden, marks, color, caps = mark_cache[run_key]
+                if hidden:
+                    if r.text:
+                        changed("changed_hidden_text", ref)
+                    continue
                 direct = None
-                if r.font.size or r.font.name:
+                if r.font.size or r.font.name or color or caps:
                     direct = f"r{index}_{len(runs)}"
                     styles[direct] = Style(
                         sourceName=r.style.name,
                         fontFamily=r.font.name,
                         sizePt=r.font.size.pt if r.font.size else None,
+                        color=color,
+                        allCaps=caps,
                     )
                 for note in element.xpath("./w:footnoteReference|./w:endnoteReference"):
                     key = ET.QName(note).localname.removesuffix("Reference") + note.get(
                         qn("w:id")
                     )
-                    if key not in notes or key in pending:
-                        raise ValueError("Review missing or duplicate note")
+                    if key not in notes or key in pending or role == "note":
+                        changed("changed_note", ref)
+                        continue
                     pending.append(key)
                     runs.append(Run(text=str(len(pending)), noteId=key))
                 for i, part in enumerate(r.text.split("\n")):
@@ -487,42 +775,146 @@ def extract(
             id=ident, style=style, type=kind, level=level, sourceRef=ref, runs=runs
         )
 
+    def table_rows(table):
+        rows = []
+        open_cells = {}
+        for tr in table._tbl.tr_lst:
+            cells = []
+            column = sum(int(v) for v in tr.xpath("./w:trPr/w:gridBefore/@w:val"))
+            for tc in tr.tc_lst:
+                check_children(tc, "tcPr p")
+                merge = tc.xpath("./w:tcPr/w:vMerge")
+                span = tc.grid_span
+                blocks = [paragraph(Paragraph(p, doc), "paragraph") for p in tc.p_lst]
+                owner = open_cells.get(column)
+                if merge and merge[0].get(w("val"), "continue") != "restart" and owner:
+                    owner.rowSpan += 1
+                    # Word hides text left in a covered cell. Keep it readable.
+                    owner.blocks.extend(b for b in blocks if b.runs or b.assetId)
+                else:
+                    cell = Cell(
+                        blocks=blocks,
+                        colSpan=span,
+                        header=bool(tr.xpath("./w:trPr/w:tblHeader")),
+                    )
+                    cells.append(cell)
+                    open_cells[column] = cell if merge else None
+                column += span
+            if cells:
+                rows.append(cells)
+            else:
+                # Every cell continues from above, so the row adds nothing.
+                for cell in {id(c): c for c in open_cells.values() if c}.values():
+                    cell.rowSpan -= 1
+        return rows
+
+    def place(dest, block, marker, position, i):
+        """Add a list item below the deepest open list that can hold it."""
+        level, fmt = marker
+        ordered = fmt != "bullet"
+        kind = LIST_FORMATS[fmt] if ordered else None
+
+        def fresh():
+            return Block(
+                id=f"list{i}",
+                wordPosition=position,
+                sourceRef=block.sourceRef,
+                type="list",
+                items=[[block]],
+                ordered=ordered,
+                numbering=kind if kind != "decimal" else None,
+            )
+
+        holder = dest
+        depth = 0
+        while depth < level and holder and holder[-1].type == "list":
+            holder = holder[-1].items[-1]
+            depth += 1
+        last = holder[-1] if holder else None
+        if (
+            last is not None
+            and last.type == "list"
+            and last.ordered == ordered
+            and (last.numbering or "decimal") == (kind or "decimal")
+        ):
+            last.items.append([block])
+        else:
+            holder.append(fresh())
+
     unresolved = []
     stack = []
-    numbered = (
-        doc.part.numbering_part.element
-        if doc.element.body.xpath(".//w:numPr")
-        else None
+    numbered = next(
+        (
+            rel.target_part.element
+            for rel in doc.part.rels.values()
+            if rel.reltype.endswith("/numbering") and not rel.is_external
+        ),
+        None,
     )
+
+    def numbering(p, style_name):
+        """Return the list level and marker format, or None for ordinary text."""
+        num = p.xpath("./w:pPr/w:numPr")
+        if num:
+            levels = num[0].xpath("./w:ilvl/@w:val")
+            idents = num[0].xpath("./w:numId/@w:val")
+            level = min(8, max(0, int(levels[0]))) if levels else 0
+            if idents:
+                if idents[0] == "0":
+                    return None
+                fmt = numbering_format(idents[0], level)
+                if fmt == "none":
+                    return None
+                if fmt != "bullet" and fmt not in LIST_FORMATS:
+                    changed("changed_list", "word/numbering.xml")
+                    fmt = "decimal" if fmt else "bullet"
+                return level, fmt
+        match = re.match(r"List (Bullet|Number)(?: ([2-5]))?$", style_name)
+        if match:
+            fmt = "bullet" if match[1] == "Bullet" else "decimal"
+            return int(match[2] or 1) - 1, fmt
+        return None
+
+    def numbering_format(ident, level):
+        if numbered is None:
+            return None
+        for _ in range(4):
+            abstract = numbered.xpath(
+                f'./w:num[@w:numId="{int(ident)}"]/w:abstractNumId/@w:val'
+            )
+            if not abstract:
+                return None
+            base = f'./w:abstractNum[@w:abstractNumId="{int(abstract[0])}"]'
+            formats = numbered.xpath(f'{base}/w:lvl[@w:ilvl="{level}"]/w:numFmt/@w:val')
+            if formats:
+                return formats[0]
+            # A shared list style points at the definition that holds the levels.
+            shared = numbered.xpath(base + "/w:numStyleLink/@w:val")
+            linked = (
+                doc.styles.element.xpath(
+                    "./w:style[@w:styleId=$v]/w:pPr/w:numPr/w:numId/@w:val",
+                    v=shared[0],
+                )
+                if shared
+                else []
+            )
+            if not linked:
+                return None
+            ident = linked[0]
+        return None
+
     for i, (obj, position) in enumerate(positioned(doc, layout, ancestry, first), 1):
-        ordered = None
+        marker = None
         if isinstance(obj, Table):
-            rows = []
-            for row in obj.rows:
-                cells = []
-                for tc in row._tr.tc_lst:
-                    check_children(tc, "tcPr p")
-                    if tc.xpath("./w:tcPr/w:vMerge"):
-                        raise ValueError("Review vertically merged table")
-                    cells.append(
-                        Cell(
-                            blocks=[
-                                paragraph(Paragraph(p, doc), "paragraph")
-                                for p in tc.p_lst
-                            ],
-                            colSpan=tc.grid_span,
-                            header=bool(row._tr.xpath("./w:trPr/w:tblHeader")),
-                        )
-                    )
-                rows.append(cells)
+            rows = table_rows(obj)
             if not any(
-                r.text
+                b.assetId or any(r.text for r in b.runs)
                 for row in rows
                 for cell in row
                 for b in cell.blocks
-                for r in b.runs
             ):
-                raise ValueError("Review empty tbl")
+                changed("changed_empty_table", f"word/document.xml#tbl{i}")
+                continue
             block = Block(
                 id=f"table{i}",
                 type="table",
@@ -532,27 +924,11 @@ def extract(
         else:
             block = paragraph(obj)
             position.contentsEntry = obj._p in saved_toc
-            if styles[f"s{index}"].sourceName.startswith(
-                ("List Bullet", "List Number")
-            ):
-                ordered = styles[f"s{index}"].sourceName.startswith("List Number")
-            num = obj._p.xpath("./w:pPr/w:numPr")
-            if num:
-                if num[0].xpath('./w:ilvl[@w:val!="0"]'):
-                    raise ValueError("Review nested numbering")
-                numid = int(num[0].xpath("./w:numId/@w:val")[0])
-                if numid:
-                    abstract = int(
-                        numbered.xpath(
-                            f'./w:num[@w:numId="{numid}"]/w:abstractNumId/@w:val'
-                        )[0]
-                    )
-                    fmts = numbered.xpath(
-                        f'./w:abstractNum[@w:abstractNumId="{abstract}"]/w:lvl[@w:ilvl="0"]/w:numFmt/@w:val'
-                    )
-                    if not fmts or fmts[0] not in ("bullet", "decimal"):
-                        raise ValueError("Review unsupported list format")
-                    ordered = fmts[0] == "decimal"
+            marker = numbering(obj._p, styles[f"s{index}"].sourceName)
+            if marker and block.level:
+                # Word generates this number. The heading text itself has none.
+                changed("changed_list", block.sourceRef)
+                marker = None
         block.wordPosition = position
         if not sections or block.level == 1:
             sections.append(
@@ -578,24 +954,12 @@ def extract(
         dest = sections[-1].blocks
         if block.type == "caption" and dest and dest[-1].type == "image":
             dest[-1].captionId = block.id
-        if ordered is not None:
-            if dest and dest[-1].type == "list" and dest[-1].ordered == ordered:
-                dest[-1].items.append([block])
-            else:
-                dest.append(
-                    Block(
-                        id=f"list{i}",
-                        wordPosition=position,
-                        sourceRef=block.sourceRef,
-                        type="list",
-                        items=[[block]],
-                        ordered=ordered,
-                    )
-                )
+        if marker:
+            place(dest, block, marker, position, i)
         else:
             dest.append(block)
-    if set(notes) != set(pending):
-        raise ValueError("Review orphan notes")
+    if set(notes) - set(pending):
+        changed("changed_note", "word/document.xml")
     for key in pending:
         entry = notes[key]
         check_children(entry, "p")
@@ -606,7 +970,9 @@ def extract(
             for p in entry
         ]
         if not paras:
-            raise ValueError("Empty note")
+            paras = [
+                paragraph(Paragraph(OxmlElement("w:p"), doc), "note", "word/notes.xml")
+            ]
         content = []
         for n, p in enumerate(paras):
             if n:
@@ -621,12 +987,21 @@ def extract(
                 style=paras[0].style,
             )
         )
+    present = {b.id for s in sections for root in s.blocks for b in root.walk()}
     for run, anchor in unresolved:
-        if anchor not in anchors:
-            raise ValueError("Review broken bookmark")
+        if anchors.get(anchor) not in present:
+            changed("changed_link", "word/document.xml")
+            continue
         run.target = anchors[anchor]
     if not sections:
-        raise ValueError("No manuscript text")
+        raise Refusal("word_empty", "No manuscript text")
+    kept = set()
+    warnings = [
+        item
+        for item in warnings
+        if not item["code"].startswith("changed_")
+        or not (item["code"] in kept or kept.add(item["code"]))
+    ]
     book = Book(
         source=Source(
             wordLayout=layout, id="src" + sha256(path.read_bytes()).hexdigest()
@@ -641,5 +1016,5 @@ def extract(
     combine_headings(book)
     book._files = files
     if not any(r.text and r.text.strip() for b in book.blocks() for r in b.runs):
-        raise ValueError("No manuscript text")
+        raise Refusal("word_empty", "No manuscript text")
     return book

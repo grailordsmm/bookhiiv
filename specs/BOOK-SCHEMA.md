@@ -31,13 +31,13 @@ All root keys above are required. Arrays retain order. IDs are stable nonempty s
 
 | Record | Contract |
 |---|---|
-| source | id and format from doc, docx or pdf. Optional pages with number, widthPt and heightPt for traced layout evidence. |
-| metadata | title, author and language are strings or null at extraction. Optional publisher, ISBN as a string and coverAssetId. Resolve missing required details before generation. |
-| styles | Map keyed by style ID. Optional sourceName, fontFamily, sizePt, alignment, indentPt, beforePt, afterPt, lineHeight as a ratio, and marks. Resolve inherited properties first. Missing means unspecified. Zero is explicit. |
+| source | id and format from doc, docx, pdf or epub. Optional pages with number, widthPt and heightPt for traced layout evidence. |
+| metadata | title, author and language are strings or null at extraction. Optional publisher, ISBN as a string and coverAssetId. Resolve missing required details before generation. A cover that no block shows gets its own first page in the EPUB. |
+| styles | Map keyed by style ID. Optional sourceName, fontFamily, sizePt, alignment, indentPt, leftIndentPt, rightIndentPt, color, allCaps, beforePt, afterPt, lineHeight as a ratio, and marks. Resolve inherited properties first. Missing means unspecified. Zero is explicit. |
 | sections | Ordered records with id, sourceRef, role (front, part, chapter or back), blocks and optional nested sections after the blocks. |
 | blocks | Require id, sourceRef and type. Optional style ID and bounds in page points. Heading requires level 1–6. Heading, paragraph, quote, verse, caption and note carry ordered runs. A sceneBreak may carry source runs or an assetId. |
-| runs | Each holds literal text or an explicit break flag, exclusively. Optional marks from bold, italic, underline, smallCaps, superscript and subscript. Optional style, target for an internal ID, safe href for an external link or noteId for a note. Preserve spaces and Unicode. |
-| compound blocks | A list has ordered boolean and items of block arrays. A table has rows of cells with blocks, positive rowSpan and colSpan and header boolean. An image has assetId and optional captionId. |
+| runs | Each holds literal text or an explicit break flag, exclusively. Optional marks from bold, italic, underline, strike, smallCaps, superscript and subscript. Optional style, target for an internal ID, safe href for an external link or noteId for a note. Preserve spaces and Unicode. |
+| compound blocks | A list has ordered boolean, optional numbering (lower-alpha, upper-alpha, lower-roman or upper-roman) and items of block arrays. A table has rows of cells with blocks, positive rowSpan and colSpan and header boolean. An image has assetId and optional captionId. |
 | assets | id, sourceRef, private storage key, mediaType, decorative flag and nullable alt text. Optional pixel dimensions. Do not embed external retrieval URLs. |
 | toc and warnings | TOC nodes carry label, target and children. Warnings carry code, sourceRef and message. |
 

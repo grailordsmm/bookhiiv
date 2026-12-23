@@ -4,6 +4,7 @@ import os
 import re
 from pathlib import Path
 
+from ..reasons import Refusal
 from .layout import Word
 
 
@@ -20,7 +21,8 @@ def recognize(image, origin, scale, language):
         "en": "eng",
         "es": "spa",
         "fr": "fra",
-        "de": "de",
+        "de": "deu",
+        "nl": "nld",
         "it": "ita",
         "pt": "por",
     }.get(language.split("-")[0].lower(), language.lower())
@@ -28,15 +30,18 @@ def recognize(image, origin, scale, language):
         not re.fullmatch("[a-z]{3}", lang)
         or not (folder / (lang + ".traineddata")).is_file()
     ):
-        raise ValueError(
-            "Install OCR language data for this manuscript or use fixed layout."
+        raise Refusal(
+            "pdf_ocr_language",
+            "Install OCR language data for this manuscript or use fixed layout.",
         )
     x, y = origin
     words = []
     with PyTessBaseAPI(path=str(folder), lang=lang, psm=PSM.AUTO) as api:
         api.SetImage(image)
         if not api.Recognize(timeout=30000):
-            raise ValueError("OCR timed out. Review the page or use fixed layout.")
+            raise Refusal(
+                "pdf_ocr_failed", "OCR timed out. Review the page or use fixed layout."
+            )
         for row in api.GetTSVText(0).splitlines():
             parts = row.split("\t", 11)
             if len(parts) != 12 or parts[0] != "5" or not parts[-1].strip():

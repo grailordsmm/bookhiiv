@@ -10,8 +10,10 @@ from zipfile import ZIP_DEFLATED, ZIP_STORED, ZipFile
 
 from lxml import etree as ET
 
+from .markup import Markup, links_of
 from .scratch import scratch
-from .word_structure import WORD_ROLES, element_counts, prepare
+from .stylesheet import class_names, tidy
+from .word_structure import element_counts, prepare
 
 X = "http://www.w3.org/1999/xhtml"
 OPF = "http://www.idpf.org/2007/opf"
@@ -23,9 +25,17 @@ MARK = {
     "bold": "strong",
     "italic": "em",
     "underline": "u",
+    "strike": "s",
     "superscript": "sup",
     "subscript": "sub",
     "smallCaps": "span",
+}
+INLINE = {"a", "span", "strong", "em", "u", "s", "sup", "sub", "br", "img"}
+LIST_TYPES = {
+    "lower-alpha": "a",
+    "upper-alpha": "A",
+    "lower-roman": "i",
+    "upper-roman": "I",
 }
 
 
@@ -35,7 +45,8 @@ def embedded_fonts(book, mode):
     return {f.key: "font/" + f.key[-3:] for f in book.fonts if f.key}
 
 
-def css(book, mode):
+def css(book, mode, plan=None):
+    """Every rule the design offers. The book keeps those it uses."""
     if mode not in MODES:
         raise ValueError("Unknown design")
     if mode != "preserve":
@@ -47,6 +58,7 @@ def css(book, mode):
         if mode == "elegant" and config["indent"]:
             rules += "\np.paragraph+p.paragraph{text-indent:1.25em}"
     else:
+        plan = plan or plan_markup(book, mode)
         rules = "p { margin:0; }"
         resources = embedded_fonts(book, mode)
         for face in book.fonts:
@@ -55,52 +67,17 @@ def css(book, mode):
             if not re.fullmatch(r"[\w -]+", face.family):
                 raise ValueError("Invalid embedded font family")
             slant = "italic" if face.italic else "normal"
-            rules += f'\n@font-face {{font-family:"{face.family}";font-style:{slant};font-weight:{face.weight};src:url("fonts/{face.key}")}}'
-        for key, s in book.styles.items():
-            values = []
-            for name, v in [
-                ("text-indent", s.indentPt),
-                ("margin-top", s.beforePt),
-                ("margin-bottom", s.afterPt),
-            ]:
-                if v is not None:
-                    values.append(f"{name}:{v / 12:g}em")
-            if s.fontFamily and re.fullmatch(r"[\w -]+", s.fontFamily):
-                fallback = (
-                    "sans-serif"
-                    if s.fontFamily
-                    in {"Montserrat", "HelveticaLT", "Oswald", "Helvetica", "Arial"}
-                    else "serif"
-                )
-                family = f'"{s.fontFamily}",{fallback}'
-                if book.source.format == "pdf":
-                    family = {
-                        "HelveticaLT": '"Helvetica LT Std Cond Blk","HelveticaLT",sans-serif',
-                        "Oswald": '"Oswald Light","Oswald",sans-serif',
-                        "Montserrat": '"Montserrat (TT)","Montserrat",sans-serif',
-                    }.get(s.fontFamily, family)
-                if any(
-                    f.key in resources and f.family == s.fontFamily for f in book.fonts
-                ):
-                    family = f'"{s.fontFamily}",{fallback}'
-                values.append("font-family:" + family)
-            if s.sizePt:
-                values.append(f"font-size:{s.sizePt / 12:g}rem")
-            if s.alignment:
-                values.append("text-align:" + s.alignment)
-            if s.lineHeight:
-                values.append(f"line-height:{s.lineHeight:g}")
-            if values:
-                rules += f"\n.{key} {{" + ";".join(values) + "}"
-    rules += "\nbody{line-height:1.45; margin:5%} h1,h2,h3{line-height:1.2;overflow-wrap:break-word} img{max-width:100%;height:auto} table{border-collapse:collapse} td,th{border:1px solid;padding:.3em} .verse,.caption,.note,li p,td p{ text-indent:0 } .caption{text-align:center;font-style:italic} .note{font-size:.9em} .reference{vertical-align:super;font-size:.75em}"
+            rules += f'\n@font-face {{font-family:"{face.family}";font-style:{slant};font-weight:{face.weight};src:url("{plan.fonts[face.key]}")}}'
+        rules += plan.rules
+    rules += "\nbody{line-height:1.45; margin:5%} h1,h2,h3{line-height:1.2;overflow-wrap:break-word} img{max-width:100%;height:auto} table{border-collapse:collapse} td,th{border:1px solid;padding:.3em} .verse,.caption,.note,li p,td p{ text-indent:0 } .caption{text-align:center;font-style:italic} .cover-page{margin:0;text-align:center} .note{font-size:.9em} li p[class],td p[class],th p[class]{margin-left:0;margin-right:0;text-indent:0} .reference{vertical-align:super;font-size:.75em}"
     if book.source.format == "pdf":
         rules += """
 .section-label {display:block;font-size:.72em;font-weight:normal;margin-bottom:1.5em}
 .cover img,.title-art img,.illustration img,.ornament img {display:block;margin:0 auto;max-width:100%;height:auto}
 .cover img {max-height:95vh;width:auto}
 .title-art {padding:15% 0 1.2em}
-body .subtitle,body .byline {text-align:center;text-indent:0;margin:0;overflow-wrap:anywhere}
-body .byline {margin-top:4em;font-size:1.6em;letter-spacing:.08em}
+body .subtitle,body .author-name {text-align:center;text-indent:0;margin:0;overflow-wrap:anywhere}
+body .author-name {margin-top:4em;font-size:1.6em;letter-spacing:.08em}
 body p {word-wrap:break-word;overflow-wrap:break-word;overflow-wrap:anywhere}
 body.publication {margin:.5em;font:1em/1.25 "Times New Roman",serif;text-align:left}
 body.publication p {font:inherit;text-indent:0;margin:1em 0 0;white-space:normal}
@@ -130,22 +107,22 @@ body .ornament {margin:0 auto 1.167em}
 body .illustration img {max-height:70vh;width:auto}
 body .title-art {padding:5em 0 .5em}
 body .subtitle {font-size:1.5em;line-height:1.2;font-weight:900;text-transform:uppercase}
-body .byline {font-size:2.083em;line-height:1.2;font-weight:300;letter-spacing:normal;margin-top:6.6em}
-body .subtitle + .byline {font-size:2.584em;font-weight:900;margin-top:4.35em}
+body .author-name {font-size:2.083em;line-height:1.2;font-weight:300;letter-spacing:normal;margin-top:6.6em}
+body .subtitle + .author-name {font-size:2.584em;font-weight:900;margin-top:4.35em}
 @media (max-height:32em) {
- body h1,body.part h1,body h1.chapter-title,body .byline,body .subtitle + .byline {margin-top:1.5em}
+ body h1,body.part h1,body h1.chapter-title,body .author-name,body .subtitle + .author-name {margin-top:1.5em}
  body .title-art {padding-top:1em}
 }
 """
     if mode == "preserve" and book.source.wordLayout:
         rules += "\nh1 + h1 {page-break-before:avoid;break-before:avoid}"
         rules += "\n.word-break:not(:first-child) {page-break-before:always;break-before:page}"
-    if mode != "preserve" and book.source.format in ("doc", "docx"):
+    if mode != "preserve" and book.source.format in ("doc", "docx", "epub"):
         rules += "\n" + (directory.parent / "word.css").read_text(encoding="utf8")
         rules += "\n" + (directory / "word.css").read_text(encoding="utf8")
     return (
         rules
-        + "\np, h1, h2, h3, h4, h5, h6 { white-space:pre-wrap; }\np:empty { min-height:1em; }\n.scene { text-align:center; text-indent:0; }\n.caps { font-variant:small-caps; }"
+        + "\np, h1, h2, h3, h4, h5, h6 { white-space:pre-wrap; }\np:empty { min-height:1em; }\n.scene-break { text-align:center; text-indent:0; }\n.caps { font-variant:small-caps; }"
     )
 
 
@@ -154,16 +131,55 @@ def page(title, lang):
     html.set("{http://www.w3.org/XML/1998/namespace}lang", lang)
     head = ET.SubElement(html, NS + "head")
     ET.SubElement(head, NS + "title").text = title
-    ET.SubElement(head, NS + "link", rel="stylesheet", href="book.css", type="text/css")
+    ET.SubElement(
+        head, NS + "link", rel="stylesheet", href="style.css", type="text/css"
+    )
     return html, ET.SubElement(html, NS + "body")
 
 
-def locations(book):
+def plan_markup(book, mode):
+    """Name everything once the design's own class names are known."""
+    plan = Markup(book, None, cover_page(book))
+    if mode:
+        reserved = class_names(css(book, mode, plan))
+        plan = Markup(book, mode, cover_page(book), reserved)
+        plan.known = class_names(css(book, mode, plan))
+    return plan
+
+
+def indent(el, depth=0):
+    """Lay out containers. Text elements keep their exact whitespace."""
+    children = list(el)
+    if (
+        not children
+        or el.text
+        or any(c.tail for c in children)
+        or all(ET.QName(c).localname in INLINE for c in children)
+    ):
+        return
+    el.text = "\n" + "  " * (depth + 1)
+    for child in children:
+        indent(child, depth + 1)
+        child.tail = el.text
+    children[-1].tail = "\n" + "  " * depth
+
+
+def document(root, doctype="<!DOCTYPE html>\n"):
+    indent(root)
+    return (
+        b'<?xml version="1.0" encoding="utf-8"?>\n'
+        + doctype.encode()
+        + ET.tostring(root, encoding="utf-8")
+        + b"\n"
+    )
+
+
+def elements_used(roots):
+    """Every distinct tag and class combination in the book."""
     return {
-        b.id: s.id + ".xhtml#" + b.id
-        for s in book.chapters()
-        for root in s.blocks
-        for b in root.walk()
+        (ET.QName(el).localname, frozenset((el.get("class") or "").split()))
+        for root in roots
+        for el in root.iter()
     }
 
 
@@ -181,61 +197,24 @@ def block_tag(b):
     )
 
 
-def anchors(book):
-    """Keep internal inventory IDs out of flat PDF prose unless referenced."""
-    if book.source.format != "pdf":
-        return None
-    ids = set()
-    nodes = list(book.toc)
-    while nodes:
-        node = nodes.pop()
-        ids.add(node.target)
-        nodes.extend(node.children)
-    for block in book.blocks():
-        if block.captionId:
-            ids.add(block.captionId)
-        for run in block.runs:
-            if run.target or run.noteId:
-                ids.add(run.target or run.noteId)
-    return ids
-
-
-def classes(block, pdf, styles):
-    role = block.wordRole or ("scene" if block.type == "sceneBreak" else block.type)
-    boundary = (
-        " word-break" if block.wordPosition and block.wordPosition.boundary else ""
+def chapter(section, plan, contents):
+    book = plan.book
+    html, body = page(
+        plan.labels.get(section.id, book.metadata.title), book.metadata.language
     )
-    if not block.style:
-        return role + boundary
-    if (
-        not pdf
-        and not block.wordRole
-        and block.type == "paragraph"
-        and block.style in styles
-    ):
-        name = styles[block.style].sourceName.strip().casefold()
-        role = WORD_ROLES.get(name, role)
-    base = block.style.rsplit("-", 1)
-    variant = base[0] + " " if pdf and len(base) == 2 and base[1].isdigit() else ""
-    return variant + block.style + " " + role + boundary
-
-
-def chapter(
-    section, label, lang, links, assets, returns, targets, styles, contents=None
-):
-    html, body = page(label, lang)
-
-    if targets is None and section.blocks:
+    if not plan.pdf and section.blocks:
         kind = {
             "book-title": "titlepage",
             "copyright": "copyright-page",
             "dedication": "dedication",
             "epigraph": "epigraph",
         }.get(section.blocks[0].wordRole)
+        if not kind and book.source.format == "epub" and section.role == "part":
+            kind = "part"
         if kind:
             body.set(f"{{{EP}}}type", kind)
 
-    if targets is not None and section.blocks:
+    if plan.pdf and section.blocks:
         first = section.blocks[0]
         kind = {
             "copyright": "copyright-page",
@@ -251,79 +230,103 @@ def chapter(
         if kind:
             body.set(f"{{{EP}}}type", kind)
 
+    own = {b.id for root in section.blocks for b in root.walk()}
+    assets = {a.id: a for a in book.assets}
+
     def render(parent, b):
         el = ET.SubElement(parent, NS + block_tag(b))
-        if targets is None or b.id in targets:
-            el.set("id", b.id)
-        if b.captionId and links[b.captionId].split("#")[0] == section.id + ".xhtml":
-            el.set("aria-describedby", b.captionId)
-        el.set("class", classes(b, targets is not None, styles))
+        if b.id in plan.ids:
+            el.set("id", plan.ids[b.id])
+        if b.captionId in own:
+            el.set("aria-describedby", plan.ids[b.captionId])
+        if b.numbering:
+            el.set("type", LIST_TYPES[b.numbering])
+        if names := plan.block_class(b):
+            el.set("class", names)
         if b.type == "note":
             el.set(
                 f"{{{EP}}}type", "endnote" if b.wordRole == "endnotes" else "footnote"
             )
         if b.assetId:
             a = assets[b.assetId]
-            ET.SubElement(el, NS + "img", src=a.key, alt=a.alt or "")
+            ET.SubElement(el, NS + "img", src=plan.images[a.key], alt=a.alt or "")
         for row in b.rows:
             tr = ET.SubElement(el, NS + "tr")
             for cell in row:
-                td = ET.SubElement(
-                    tr,
-                    NS + ("th" if cell.header else "td"),
-                    rowspan=str(cell.rowSpan),
-                    colspan=str(cell.colSpan),
-                )
+                td = ET.SubElement(tr, NS + ("th" if cell.header else "td"))
+                if cell.rowSpan > 1:
+                    td.set("rowspan", str(cell.rowSpan))
+                if cell.colSpan > 1:
+                    td.set("colspan", str(cell.colSpan))
                 for child in cell.blocks:
                     render(td, child)
         for group in b.items:
             li = ET.SubElement(el, NS + "li")
             for child in group:
                 render(li, child)
-        for run in b.runs:
-            if run.br:
-                ET.SubElement(el, NS + "br")
-                continue
-            current = el
-            if run.href or run.target or run.noteId:
-                current = ET.SubElement(
-                    current, NS + "a", href=run.href or links[run.target or run.noteId]
-                )
-                if run.noteId:
-                    current.set(f"{{{EP}}}type", "noteref")
-                    current.set("class", "reference")
-                    current.set("id", "ref-" + run.noteId)
-            if run.style:
-                style = run.style
-                if targets is not None and style.startswith("section-label-"):
-                    style = "section-label " + style
-                current = ET.SubElement(current, NS + "span", attrib={"class": style})
-            for mark in run.marks:
-                current = ET.SubElement(current, NS + MARK[mark])
-                if mark == "smallCaps":
-                    current.set("class", "caps")
-            if len(current):
-                current[-1].tail = (current[-1].tail or "") + run.text
-            else:
-                current.text = (current.text or "") + run.text
-        if b.id in returns:
+        write_runs(el, b)
+        if b.id in plan.returns:
             ET.SubElement(
-                el, NS + "a", href=returns[b.id], attrib={"class": "return"}
+                el, NS + "a", href=plan.returns[b.id], attrib={"class": "return"}
             ).text = "↩"
+        if not len(el) and not el.text:
+            # Readers that treat the page as HTML need a closing tag.
+            el.text = ""
 
+    def write_runs(el, b):
+        # Neighbouring runs share every tag they have in common.
+        opened = []
+        for piece in plan.pieces(b):
+            if piece.text is None:
+                ET.SubElement(el, NS + "br")
+                opened = []
+                continue
+            path = [("a", (piece.link, piece.note))] if piece.link else []
+            if piece.span:
+                path.append(("span", piece.span))
+            path += [
+                (MARK[m], "caps" if m == "smallCaps" else None) for m in piece.marks
+            ]
+            shared = 0
+            while (
+                shared < min(len(path), len(opened))
+                and path[shared] == opened[shared][0]
+            ):
+                shared += 1
+            opened = opened[:shared]
+            for step in path[shared:]:
+                tag, value = step
+                child = ET.SubElement(opened[-1][1] if opened else el, NS + tag)
+                if tag == "a":
+                    child.set("href", piece.link)
+                    if piece.note:
+                        child.set(f"{{{EP}}}type", "noteref")
+                        child.set("class", "reference")
+                        if piece.note not in referenced:
+                            referenced.add(piece.note)
+                            child.set("id", plan.reference(piece.note))
+                elif value:
+                    child.set("class", value)
+                opened.append((step, child))
+            current = opened[-1][1] if opened else el
+            if len(current):
+                current[-1].tail = (current[-1].tail or "") + piece.text
+            else:
+                current.text = (current.text or "") + piece.text
+
+    # An ID may appear once, so only the first mention of a note carries it.
+    name = plan.files[section.id] + ".xhtml#"
+    referenced = {k for k, v in plan.returns.items() if not v.startswith(name)}
     for block in section.blocks:
         render(body, block)
-        if contents and block.id in contents:
+        if block.id in contents:
             listing = ET.SubElement(body, NS + "ol", attrib={"class": "chapter-links"})
             for entry in contents[block.id]:
                 li = ET.SubElement(listing, NS + "li")
-                ET.SubElement(li, NS + "a", href=links[entry.target]).text = entry.label
-    if targets is not None:
-        body.text = "\n  "
-        for child in body:
-            child.tail = "\n  "
-        body[-1].tail = "\n"
-    return ET.tostring(html, encoding="utf-8")
+                ET.SubElement(
+                    li, NS + "a", href=plan.links[entry.target]
+                ).text = entry.label
+    return html
 
 
 def package_parts(meta):
@@ -352,62 +355,113 @@ def package_parts(meta):
             manifest, "item", id=key, href=href, attrib={"media-type": mime}
         )
 
-    item("css", "book.css", "text/css")
+    item("style", "style.css", "text/css")
     item("nav", "nav.xhtml").set("properties", "nav")
     return package, spine, item
 
 
+def accessibility(md, *, modes, sufficient, features, hazard, summary):
+    """Declare what readers and stores can expect, in schema.org terms."""
+    for name, values in (
+        ("accessMode", modes),
+        ("accessModeSufficient", [sufficient]),
+        ("accessibilityFeature", features),
+        ("accessibilityHazard", [hazard]),
+        ("accessibilitySummary", [summary]),
+    ):
+        for value in values:
+            ET.SubElement(md, "meta", property="schema:" + name).text = value
+
+
+def describe(book, md):
+    shown = {b.assetId for b in book.blocks() if b.assetId}
+    if cover_page(book):
+        shown.add(book.metadata.coverAssetId)
+    pictures = [a for a in book.assets if a.id in shown and not a.decorative]
+    described = all((a.alt or "").strip() for a in pictures)
+    accessibility(
+        md,
+        modes=["textual"] + (["visual"] if pictures else []),
+        sufficient="textual" if described else "textual,visual",
+        features=[
+            "structuralNavigation",
+            "tableOfContents",
+            "readingOrder",
+            "displayTransformability",
+            *(["alternativeText"] if pictures and described else []),
+        ],
+        hazard="unknown"
+        if any(a.mediaType == "image/gif" for a in pictures)
+        else "none",
+        summary="The text can be resized, searched and read aloud, and headings are marked."
+        + ("" if described else " Some pictures have no text description."),
+    )
+
+
+def cover_page(book):
+    """A stored cover needs its own page unless the book already shows it."""
+    cover = book.metadata.coverAssetId
+    return bool(cover) and all(b.assetId != cover for b in book.blocks())
+
+
 def write_container(z):
     z.writestr("mimetype", "application/epub+zip", compress_type=ZIP_STORED)
-    z.writestr(
-        "META-INF/container.xml",
-        '<container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container"><rootfiles><rootfile full-path="EPUB/content.opf" media-type="application/oebps-package+xml"/></rootfiles></container>',
+    root = ET.Element(
+        "container",
+        nsmap={None: "urn:oasis:names:tc:opendocument:xmlns:container"},
+        version="1.0",
     )
+    ET.SubElement(
+        ET.SubElement(root, "rootfiles"),
+        "rootfile",
+        attrib={
+            "full-path": "EPUB/content.opf",
+            "media-type": "application/oebps-package+xml",
+        },
+    )
+    z.writestr("META-INF/container.xml", document(root, ""))
 
 
 def build(book, mode, path):
     meta = book.metadata
     if not all(x and x.strip() for x in (meta.title, meta.author, meta.language)):
         raise ValueError("Supply title, author and language")
-    links = locations(book)
-    targets = anchors(book)
+    plan = plan_markup(book, mode)
     assets = {a.id: a for a in book.assets}
-    returns = {
-        r.noteId: links[b.id].split("#")[0] + "#ref-" + r.noteId
-        for b in book.blocks()
-        for r in b.runs
-        if r.noteId
-    }
     package, spine, item = package_parts(meta)
+    describe(book, package.find("metadata"))
     nav, body = page(meta.title, meta.language)
     toc = ET.SubElement(body, NS + "nav")
     toc.set(f"{{{EP}}}type", "toc")
     ol = ET.SubElement(toc, NS + "ol")
     with ZipFile(path, "x", compression=ZIP_DEFLATED) as z:
         write_container(z)
-        z.writestr("EPUB/book.css", css(book, mode).encode())
-
-        for i, (key, mime) in enumerate(embedded_fonts(book, mode).items()):
+        for i, (key, mime) in enumerate(embedded_fonts(book, mode).items(), 1):
             data = book._files.get(key)
             if not data or sha256(data).hexdigest() != key.split(".")[0]:
                 raise ValueError("Missing or modified font")
-            item(f"font{i}", "fonts/" + key, mime)
-            z.writestr("EPUB/fonts/" + key, data)
+            item(f"font-{i}", plan.fonts[key], mime)
+            z.writestr("EPUB/" + plan.fonts[key], data)
         seen = {}
         for a in assets.values():
             data = book._files.get(a.key)
             if not data or sha256(data).hexdigest() != a.key.split(".")[0]:
                 raise ValueError("Missing or modified image")
             if a.key not in seen:
-                seen[a.key] = item(a.id, a.key, a.mediaType)
-                z.writestr("EPUB/" + a.key, data)
+                href = plan.images[a.key]
+                stem = Path(href).stem
+                key = "cover-image" if stem == "cover" else stem
+                seen[a.key] = item(key, href, a.mediaType)
+                z.writestr("EPUB/" + href, data)
             if a.id == meta.coverAssetId:
                 seen[a.key].set("properties", "cover-image")
 
         def navigation(nodes, parent):
             for node in nodes:
                 li = ET.SubElement(parent, NS + "li")
-                ET.SubElement(li, NS + "a", href=links[node.target]).text = node.label
+                ET.SubElement(
+                    li, NS + "a", href=plan.links[node.target]
+                ).text = node.label
                 if node.children:
                     navigation(node.children, ET.SubElement(li, NS + "ol"))
 
@@ -417,30 +471,28 @@ def build(book, mode, path):
             from .word_chapters import empty_contents
 
             contents = empty_contents(book)
+        pages = {}
+        if cover_page(book):
+            doc, front = page("Cover", meta.language)
+            front.set(f"{{{EP}}}type", "cover")
+            front.set("class", "cover-page")
+            ET.SubElement(
+                ET.SubElement(front, NS + "div"),
+                NS + "img",
+                src=plan.images[assets[meta.coverAssetId].key],
+                alt=assets[meta.coverAssetId].alt or meta.title,
+            )
+            pages["cover"] = doc
         for section in book.chapters():
-            href = section.id + ".xhtml"
-            item(section.id, href)
-            ET.SubElement(spine, "itemref", idref=section.id)
-            label = next(
-                (n.label for n in book.toc if links[n.target].startswith(href + "#")),
-                meta.title,
-            )
-            z.writestr(
-                "EPUB/" + href,
-                chapter(
-                    section,
-                    label,
-                    meta.language,
-                    links,
-                    assets,
-                    returns,
-                    targets,
-                    book.styles,
-                    contents,
-                ),
-            )
-        z.writestr("EPUB/nav.xhtml", ET.tostring(nav, encoding="utf-8"))
-        z.writestr("EPUB/content.opf", ET.tostring(package, encoding="utf-8"))
+            pages[plan.files[section.id]] = chapter(section, plan, contents)
+        for name, doc in pages.items():
+            item(name, name + ".xhtml")
+            ET.SubElement(spine, "itemref", idref=name)
+            z.writestr(f"EPUB/{name}.xhtml", document(doc))
+        z.writestr("EPUB/nav.xhtml", document(nav))
+        rules = tidy(css(book, mode, plan), elements_used(pages.values()))
+        z.writestr("EPUB/style.css", rules.encode())
+        z.writestr("EPUB/content.opf", document(package, ""))
 
 
 def formatted_text(element, marks=()):
@@ -453,16 +505,20 @@ def formatted_text(element, marks=()):
         if child.tag == NS + "br":
             yield ("\n", ())
         else:
-            yield from formatted_text(child, marks + (ET.QName(child).localname,))
+            tag = ET.QName(child).localname
+            if tag == "span":
+                tag = "span." + (child.get("class") or "")
+            yield from formatted_text(child, marks + (tag,))
         if child.tail:
             yield from ((c, marks) for c in child.tail)
 
 
 def compare(book, path, mode=None):
+    """Reopen the EPUB and check it against the book, character by character."""
     from itertools import zip_longest
 
-    links = locations(book)
-    targets = anchors(book)
+    plan = plan_markup(book, mode)
+    links = plan.links
     assets = {a.id: a for a in book.assets}
 
     def toc(nodes):
@@ -478,8 +534,15 @@ def compare(book, path, mode=None):
         }
         if any(manifest.get(key) != key + ".xhtml" for key in spine):
             raise ValueError("Manifest mismatch")
-        if spine != [s.id for s in book.chapters()]:
+        front = ["cover"] if cover_page(book) else []
+        if spine != front + [plan.files[s.id] for s in book.chapters()]:
             raise ValueError("Spine mismatch")
+        if front:
+            shown = ET.fromstring(z.read("EPUB/cover.xhtml")).findall(f".//{NS}img")
+            if [i.get("src") for i in shown] != [
+                plan.images[assets[book.metadata.coverAssetId].key]
+            ]:
+                raise ValueError("Cover mismatch")
         if mode:
             expected = embedded_fonts(book, mode)
             declared = {
@@ -487,46 +550,46 @@ def compare(book, path, mode=None):
                 for i in package.findall(".//{*}item")
                 if i.get("media-type", "").startswith("font/")
             }
-            if declared != {"fonts/" + k: m for k, m in expected.items()} or {
+            if declared != {plan.fonts[k]: m for k, m in expected.items()} or {
                 p for p in z.namelist() if p.startswith("EPUB/fonts/")
-            } != {"EPUB/fonts/" + k for k in expected}:
+            } != {"EPUB/" + plan.fonts[k] for k in expected}:
                 raise ValueError("Font manifest mismatch")
             for key in expected:
-                if z.read("EPUB/fonts/" + key) != book._files[key]:
+                if z.read("EPUB/" + plan.fonts[key]) != book._files[key]:
                     raise ValueError("Font mismatch")
-        if mode and z.read("EPUB/book.css") != css(book, mode).encode():
-            raise ValueError("Stylesheet mismatch")
         nav = ET.fromstring(z.read("EPUB/nav.xhtml"))
         if [(a.text, a.get("href")) for a in nav.iter(NS + "a")] != list(toc(book.toc)):
             raise ValueError("Navigation mismatch")
         for a in book.assets:
-            if z.read("EPUB/" + a.key) != book._files[a.key]:
+            if z.read("EPUB/" + plan.images[a.key]) != book._files[a.key]:
                 raise ValueError("Asset mismatch")
+        pages = {key: ET.fromstring(z.read(f"EPUB/{manifest[key]}")) for key in spine}
+        if mode:
+            rules = tidy(css(book, mode, plan), elements_used(pages.values()))
+            if z.read("EPUB/style.css") != rules.encode():
+                raise ValueError("Stylesheet mismatch")
         for section in book.chapters():
-            body = ET.fromstring(z.read(f"EPUB/{section.id}.xhtml")).find(NS + "body")
-            elements = (
-                [
-                    el
-                    for el in body.iterdescendants()
-                    if el.getparent() is body
-                    or el.getparent().tag in {NS + "td", NS + "th", NS + "li"}
-                ]
-                if targets is not None
-                else [
-                    el
-                    for el in body.iter()
-                    if el.get("id") and not el.get("id").startswith("ref-")
-                ]
-            )
-            blocks = [b for root in section.blocks for b in root.walk()]
-            expected_ids = [
-                b.id if targets is None or b.id in targets else None for b in blocks
+            body = pages[plan.files[section.id]].find(NS + "body")
+            holders = {NS + "td", NS + "th", NS + "li"}
+            added = {
+                el
+                for listing in body.findall(f"{NS}ol[@class='chapter-links']")
+                for el in listing.iter()
+            }
+            elements = [
+                el
+                for el in body.iterdescendants()
+                if (el.getparent() is body or el.getparent().tag in holders)
+                and el not in added
             ]
-            if expected_ids != [el.get("id") for el in elements]:
+            blocks = [b for root in section.blocks for b in root.walk()]
+            if [plan.ids.get(b.id) for b in blocks] != [
+                el.get("id") for el in elements
+            ]:
                 raise ValueError("Block order mismatch")
             for b, el in zip(blocks, elements, strict=True):
-                if el.tag != NS + block_tag(b) or el.get("class") != classes(
-                    b, targets is not None, book.styles
+                if el.tag != NS + block_tag(b) or (
+                    mode and el.get("class") != plan.block_class(b)
                 ):
                     raise ValueError("Formatting mismatch at " + b.sourceRef)
                 if b.rows:
@@ -553,7 +616,8 @@ def compare(book, path, mode=None):
                     continue
                 if (
                     b.assetId
-                    and el.find(NS + "img").get("src") != assets[b.assetId].key
+                    and el.find(NS + "img").get("src")
+                    != plan.images[assets[b.assetId].key]
                 ):
                     raise ValueError("Image mismatch")
                 actual = [
@@ -561,27 +625,46 @@ def compare(book, path, mode=None):
                     for a in el.iter(NS + "a")
                     if a.get("class") != "return"
                 ]
-                expected = [
-                    r.href or links[r.target or r.noteId]
-                    for r in b.runs
-                    if r.href or r.target or r.noteId
-                ]
+                pieces = plan.pieces(b)
+                source = "".join(r.text or "\n" for r in b.runs)
+                if source != "".join(p.text or "\n" for p in pieces):
+                    raise ValueError(f"Content mismatch at {b.sourceRef}")
+                expected = links_of(pieces)
                 if actual != expected:
                     raise ValueError("Link mismatch")
 
-                def characters(runs):
-                    for r in runs:
+                def characters(pieces=pieces):
+                    for piece in pieces:
                         tags = tuple(
-                            (["a"] if r.target or r.noteId or r.href else [])
-                            + (["span"] if r.style else [])
-                            + [MARK[m] for m in r.marks]
+                            (["a"] if piece.link else [])
+                            + ([f"span.{piece.span}"] if piece.span else [])
+                            + [
+                                "span.caps" if m == "smallCaps" else MARK[m]
+                                for m in piece.marks
+                            ]
                         )
-                        for c in r.text or "\n":
+                        for c in piece.text or "\n":
                             yield c, tags
+
+                def visible(pairs):
+                    """Without a design only the text and its marks are known."""
+                    for c, tags in pairs:
+                        yield (
+                            c,
+                            tags
+                            if mode
+                            else tuple(
+                                t
+                                for t in tags
+                                if t == "span.caps" or not t.startswith("span.")
+                            ),
+                        )
 
                 if any(
                     a != e
-                    for a, e in zip_longest(formatted_text(el), characters(b.runs))
+                    for a, e in zip_longest(
+                        visible(formatted_text(el)), visible(characters())
+                    )
                 ):
                     raise ValueError(f"Content mismatch at {b.sourceRef}")
 
@@ -683,6 +766,7 @@ def convert(
         "recommendation": recommend(book),
         "sections": len(book.sections),
         "assets": len(book.assets),
+        "coverPage": cover_page(book),
         "blocks": sum(1 for _ in book.blocks()),
         "warnings": [w.model_dump() for w in book.warnings],
     }

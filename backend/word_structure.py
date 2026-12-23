@@ -4,6 +4,7 @@ import re
 from collections import Counter
 
 from .model import Node, Section
+from .numbers import ENGLISH
 from .word_chapters import BACK, FRONT, title_page_author
 from .word_elements import NAMED, PRESS, SPECIAL, body_roles, opening_roles
 from .word_layout import typography
@@ -13,9 +14,10 @@ WORD_ROLES = {
     "title": "book-title",
     "book title": "book-title",
     "subtitle": "subtitle",
-    "author": "byline",
-    "author name": "byline",
-    "byline": "byline",
+    "author": "author-name",
+    "author name": "author-name",
+    "author-name": "author-name",
+    "byline": "author-name",
     "publisher": "publisher",
     "copyright": "copyright",
     "dedication": "dedication",
@@ -26,7 +28,7 @@ WORD_ROLES = {
     "chapter subtitle": "chapter-subtitle",
     "section title": "section-title",
 }
-NUMBER = r"(?:[1-9]\d{0,2}|(?=[ivxlc]+$)l?x{0,3}(?:ix|iv|v?i{0,3})|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|twenty)"
+NUMBER = r"(?:[1-9]\d{0,2}|(?=[ivxlc]+$)l?x{0,3}(?:ix|iv|v?i{0,3})|" + ENGLISH + ")"
 MARKER = re.compile(r"(?:chapter\s+)?" + NUMBER, re.IGNORECASE)
 PART = re.compile(r"part\s+" + NUMBER + r"(?:\s*[:—-]\s*.+)?", re.IGNORECASE)
 LEGAL = re.compile(
@@ -112,11 +114,11 @@ def _title_page(meta, opening, text, roles, boundary, display, english):
         )
         if (
             byline
-            or roles.get(i) == "byline"
+            or roles.get(i) == "author-name"
             or (name and adjacent and looks_like_title)
         ):
             roles[first] = "book-title"
-            roles[i] = "byline"
+            roles[i] = "author-name"
             if not meta.author or meta.author.lower() == "python-docx":
                 meta.author = re.sub(r"^by\s+", "", value, flags=re.IGNORECASE)
             if pos == 2 and short(text[opening[1]]) and opening[1] not in roles:
@@ -274,7 +276,7 @@ def prepare(book, *, overrides=None, rows=None):
         ):
             roles[i] = "dedication"
         elif meta.author and value.casefold() == meta.author.casefold():
-            roles[i] = "byline"
+            roles[i] = "author-name"
 
     if opening:
         last = visible.index(opening[-1])
@@ -302,7 +304,7 @@ def prepare(book, *, overrides=None, rows=None):
 
     byline = title_page_author(book)
     if byline and len(visible) > 1:
-        roles[visible[1]] = "byline"
+        roles[visible[1]] = "author-name"
 
     # A short credited quotation in the opening is distinct from narrative dialogue.
     for pos, i in enumerate(opening[:-1]):
@@ -338,7 +340,7 @@ def prepare(book, *, overrides=None, rows=None):
         value = text[i]
         key = value.casefold()
         nxt = visible[pos + 1] if pos + 1 < len(visible) else None
-        if roles.get(i) in ("existing-toc", "toc-entry"):
+        if roles.get(i) in ("contents-title", "toc-entry"):
             continue
         if i not in starts and (
             not plain(i) or (i in roles and roles[i] != "chapter-number")
@@ -408,7 +410,7 @@ def prepare(book, *, overrides=None, rows=None):
                 or not text[i - 1]
                 or text[i - 1].endswith((".", "!", "?"))
                 or roles.get(i - 1)
-                in ("byline", "copyright", "dedication", "book-title")
+                in ("author-name", "copyright", "dedication", "book-title")
             )
         ):
             candidates.append(i)
@@ -425,13 +427,13 @@ def prepare(book, *, overrides=None, rows=None):
     for i in list(roles):
         if (
             i >= boundary
-            and roles[i] in ("copyright", "dedication", "byline", "epigraph")
+            and roles[i] in ("copyright", "dedication", "author-name", "epigraph")
             and names[i] not in WORD_ROLES
         ):
             del roles[i]
     # Keep verified standalone front matter separate without promoting every page.
     front_labels = {
-        "existing-toc": "Contents",
+        "contents-title": "Contents",
         "copyright": "Copyright",
         "dedication": "Dedication",
         "epigraph": "Epigraph",
@@ -456,8 +458,8 @@ def prepare(book, *, overrides=None, rows=None):
         starts[first] = "front"
         labels[first] = "Half title"
     for i, role in roles.items():
-        if role in ("book-title", "existing-toc") and (
-            i in starts or role == "existing-toc"
+        if role in ("book-title", "contents-title") and (
+            i in starts or role == "contents-title"
         ):
             starts[i] = "front"
             labels[i] = text[i]

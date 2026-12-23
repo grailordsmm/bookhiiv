@@ -115,11 +115,11 @@ def test_rich(tmp_path):
         build(b, mode, path)
         compare(b, path, mode)
         with ZipFile(path) as z:
-            root = ET.fromstring(z.read("EPUB/c1.xhtml"))
+            root = ET.fromstring(z.read("EPUB/chapter-1.xhtml"))
             assert len(root.findall(".//{*}td")) == 2
             assert len(root.findall(".//{*}li")) == 2
             assert root.find(".//{*}a").get("href") == "https://example.org/"
-            assert b"ref-footnote1" in z.read("EPUB/c2.xhtml")
+            assert b"noteref-1" in z.read("EPUB/chapter-2.xhtml")
             assert b"cover-image" in z.read("EPUB/content.opf")
             assert b"9780306406157" in z.read("EPUB/content.opf")
     for key, value in [("version", 2), ("unknown", 1), ("assets", [])]:
@@ -186,7 +186,9 @@ def test_native(tmp_path, version):
 
         def corrupt(f):
             f.pop("mimetype")
-            f["EPUB/nav.xhtml"] = f["EPUB/nav.xhtml"].replace(b"c1.xhtml", b"C1.xhtml")
+            f["EPUB/nav.xhtml"] = f["EPUB/nav.xhtml"].replace(
+                b"chapter-1.xhtml", b"Chapter-1.xhtml"
+            )
             f["EPUB/content.opf"] = f["EPUB/content.opf"].replace(
                 b"image/png", b"image/jpeg"
             )
@@ -201,6 +203,9 @@ def test_native(tmp_path, version):
     clean = tmp_path / "unchanged.epub"
     assert not qualify(out, clean)["repairs"]
     assert clean.read_bytes() == out.read_bytes()
+    if version == "3.0":
+        with ZipFile(out) as z:
+            assert b"<!DOCTYPE html>" in z.read("EPUB/nav.xhtml")
 
 
 @java

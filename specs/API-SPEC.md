@@ -6,7 +6,7 @@ Development baseline derived from the example routes. JSON uses camelCase, times
 |---|---|---|
 | GET /api/capabilities | None | 200 with enabled inputs, limits, AI availability, target constraints and the session's currentJob snapshot when authorized |
 | POST /api/upload | Multipart file, turnstileToken and allowExternalAi boolean | 201 job snapshot in uploaded and session cookie |
-| POST /api/analyze | id and revision | 202 job snapshot. Starts validation and analysis |
+| POST /api/analyze | id, revision and optional language | 202 job snapshot. Starts validation and analysis |
 | GET /api/analysis/{id} | Session | 200 with source facts, counts, metadata, recommended mode and reason, allowed combinations, warnings, review items and lastConfig for recovery |
 | POST /api/cover/{id} | Multipart image and revision | 201 scoped coverId after image validation |
 | POST /api/convert | Configuration below | 202 new revision. From ready treat as adjust then submit |
@@ -16,7 +16,7 @@ Development baseline derived from the example routes. JSON uses camelCase, times
 | POST /api/jobs/{id}/retry | revision | 202 new revision from a verified checkpoint |
 | GET /api/preview/{id} | Current ready revision | Sanitized HTML. The reader sends revision to reject stale requests. Adding source=true returns extracted text sections when a verified baseline exists. |
 | POST /api/jobs/{id}/ticket | revision and kind from epub or report | 200 short-lived scoped download token and expiresAt for an available artifact |
-| GET /api/download/{id} | kind query and bearer ticket with session | 200 attachment, private and no-store |
+| GET /api/download/{id} | kind query and bearer ticket with session | 200 attachment named after the book title, private and no-store |
 | DELETE /api/session/{id} | Session | 204 after access revocation. Repeat safely |
 
 ## Conversion request
@@ -27,19 +27,22 @@ Development baseline derived from the example routes. JSON uses camelCase, times
   "mode": "apply_template", "template": "classic",
   "metadata": {"title": "Tides", "author": "A. Lee", "language": "en"},
   "coverId": null, "toc": "auto", "autoRepair": true,
-  "outputs": ["epub"], "decisions": []
+  "outputs": ["epub"], "decisions": [],
+  "removeRunning": false, "chapters": {}
 }
 ```
 
 Use [mode and template IDs](FORMATTING-ENGINE.md). Require a template only for apply_template, otherwise null. Layout follows the chosen mode and route. Null coverId keeps any existing cover. Metadata may include publisher and ISBN. TOC is auto or preserve when available. The only supported output selection is ["epub"]. Each decision pairs issueId with a server-offered optionId. Reject unknown options, unresolved blocking reviews and stale revisions.
 
+Analysis returns chapters, a map from each reflowable mode to ordered rows of id, label and detected. The chapters object in a conversion maps offered IDs to true (starts a chapter) or false (ordinary text). Send only changes. For a Word template they become role corrections, and an explicit wordOverrides entry for the same block wins. runningMatter is null or holds pages and example. Accept removeRunning only when runningMatter is present and the mode reflows text. The analyze language guides text recognition and hyphen repair. Without it, use the language stored in the file, then English.
+
 ## Snapshot and errors
 
 ```json
-{"id":"job_example","revision":1,"sequence":12,"state":"generating","progress":null,"expiresAt":"2026-12-21T10:00:00Z","artifacts":[],"warnings":[],"error":null}
+{"id":"job_example","revision":1,"sequence":12,"state":"generating","progress":null,"expiresAt":"2026-12-21T10:00:00Z","artifacts":[],"warnings":[],"error":null,"adjustable":false}
 ```
 
-Progress is null or measured 0–100. Artifacts list kind, sizeBytes and revision. Warnings contain code, message and optional sourceRef. Error is null or an object with code, message, stage, retryable and optional field. Return the same error object under error for HTTP failures. Use 404 for unknown or unauthorized jobs, 409 for state conflicts, 410 for known expired sessions, 413 for excessive size, 415 for unsupported type, 422 for invalid choices or locked input, 429 with Retry-After for limits and 503 for unavailable infrastructure.
+Progress is null or measured 0–100. Artifacts list kind, sizeBytes and revision. Warnings contain code, message and optional sourceRef. Error is null or an object with code, message, stage, retryable and optional field. The message explains the cause and the next step in plain language. adjustable is true after a failed conversion that can start again with other settings through POST /api/convert. Return the same error object under error for HTTP failures. Use 404 for unknown or unauthorized jobs, 409 for state conflicts, 410 for known expired sessions, 413 for excessive size, 415 for unsupported type, 422 for invalid choices or locked input, 429 with Retry-After for limits and 503 for unavailable infrastructure.
 
 Send SSE event job with sequence as event ID and snapshot as data. Ignore older sequences. On a gap or reconnect fetch current status, then resume events. Fall back to polling. Close streams at rest and reconnect on resubmission. No stream or ticket may prolong retention.
 
@@ -49,9 +52,9 @@ The [FastAPI application](../backend/api/main.py) is loopback-only for trusted s
 
 1. Fetch capabilities over HTTPS. Keep the Secure, HttpOnly, SameSite Strict cookies and send csrfToken as X-CSRF-Token with the configured Origin on mutations. Provide Content-Length on requests with bodies. Upload one typed multipart file with allowExternalAi=false and the development secret in turnstileToken. There is no external token validation in this profile.
 2. Use a fresh Idempotency-Key per analyze, convert or retry operation. Keep the same key when repeating the identical operation. Analysis starts at revision 0. An accepted retry or conversion increments the revision. Follow job events until rest, then fetch the analysis or current status. The latest 64 snapshots are replayable. Refetch status after a gap.
-3. The web app omits optional overrides and uses the server default for automatic safe repairs. Inferred source warnings require no acknowledgement. A failed automatic repair blocks delivery. Use the modes, templates, cover flag, toc and reviewItems returned by analysis. Each blocking decision must name its issueId and one of its options. For DOC or DOCX a cover POST takes file and revision. A null cover uses the original baseline. For native EPUB omit metadata, set toc to preserve and use the offered mode. For generated books provide title, author and language. English is the initial local suggestion. Fixed pages are offered for PDF or existing fixed EPUB only.
+3. The web app omits optional overrides and uses the server default for automatic safe repairs. Inferred source warnings require no acknowledgement. A failed automatic repair blocks delivery. Use the modes, templates, cover flag, toc and reviewItems returned by analysis. Each blocking decision must name its issueId and one of its options. For DOC or DOCX a cover POST takes file and revision. A null cover uses the original baseline. For EPUB input always set toc to preserve. Omit metadata with a preserve mode, which repairs the package. Supply metadata with apply_template, which analysis offers only when the whole book can be read. For generated books provide title, author and language. English is the initial local suggestion. Fixed pages are offered for PDF or existing fixed EPUB only.
 4. Request outputs ["epub"]. Use a ticket for epub or report and send Authorization with the Bearer scheme plus the returned token. Tickets expire after at most 60 seconds. The sandboxed preview embeds local raster images, strips active markup and external references and uses generated styles only. Native preview is a reading aid without original CSS.
-5. Cancel an active job with its revision. A confirmed cancellation or retryable failure can be retried using its current revision. Reconfigure a ready job with another convert request. Earlier tickets immediately lose access. DELETE the session when done. A short-lived tombstone lets the owner repeat deletion and receive 410 on later reads.
+5. Cancel an active job with its revision. A confirmed cancellation or retryable failure can be retried using its current revision. An adjustable failure accepts a new convert request. Reconfigure a ready job with another convert request. Earlier tickets immediately lose access. DELETE the session when done. A short-lived tombstone lets the owner repeat deletion and receive 410 on later reads.
 
 ## Loopback browser profile
 

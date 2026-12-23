@@ -12,6 +12,7 @@ from redis.exceptions import RedisError
 from rq import SimpleWorker
 from rq.serializers import JSONSerializer
 
+from .. import reasons
 from ..jobs.store import (
     NEXT,
     Problem,
@@ -33,6 +34,15 @@ def owns(j, revision, task, lease):
         and j["state"] in NEXT
         and j["deadline"] > time.time()
     )
+
+
+def failure(work):
+    """Read the worker's reason code. Nothing else from the worker is repeated."""
+    try:
+        with (work / "failure.json").open("rb") as f:
+            return json.loads(f.read(200))["code"]
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
 
 
 def complete(j, work, code):
@@ -57,21 +67,27 @@ def complete(j, work, code):
         else:
             j["error"] = error(
                 "invalid_input" if code == 11 else "conversion_failed",
-                "Check the source and settings."
+                reasons.message(failure(work))
                 if code == 11
-                else "Worker failed. Retry this stage.",
+                else "Something went wrong on our side. Try again in a moment.",
                 j["state"],
                 code != 11,
+            )
+            j["adjustable"] = j["action"] == "convert" and (
+                j["format"] != "epub"
+                or (j.get("config") or {}).get("mode") == "apply_template"
             )
             transition(j, "failed")
     elif j["action"] == "analyze" and j["state"] == "analyzing":
         info = json.loads((work / "analysis.json").read_bytes())
         baseline = work / "book.json"
+        trimmed = work / "book-trimmed.json"
         j.update(
             baseline=work.name,
             analysisHash=digest((work / "analysis.json").read_bytes()),
             warnings=info["warnings"],
             modelHash=digest(baseline.read_bytes()) if baseline.exists() else None,
+            trimmedHash=digest(trimmed.read_bytes()) if trimmed.exists() else None,
         )
         transition(j, "awaiting_configuration")
     elif j["action"] == "convert" and j["state"] == "quality_checking":
@@ -135,6 +151,8 @@ def execute(key, revision, task):
                             "checksum",
                             "baseline",
                             "modelHash",
+                            "trimmedHash",
+                            "language",
                         )
                     }
                 ),
@@ -153,6 +171,8 @@ def execute(key, revision, task):
                     "JAVA_HOME",
                     "EPUBCHECK_JAR",
                     "BOOKHIIV_TESSDATA",
+                    "BOOKHIIV_DOCLING_ARTIFACTS",
+                    "HF_HUB_OFFLINE",
                     "LANG",
                     "LOCALAPPDATA",
                     "APPDATA",
@@ -188,7 +208,12 @@ def execute(key, revision, task):
                 if not owns(j, revision, task, lease):
                     return
                 if time.monotonic() - started > 300:
-                    j["error"] = error("timeout", "Worker timed out.", j["state"], True)
+                    j["error"] = error(
+                        "timeout",
+                        "This file took too long to convert. Try again, or split it into smaller parts.",
+                        j["state"],
+                        True,
+                    )
                     store.interrupt(j, "failed")
                     return
                 code = proc.poll()
@@ -216,7 +241,7 @@ def execute(key, revision, task):
             if owns(j, revision, task, lease):
                 j["error"] = error(
                     "worker_failed",
-                    "Worker failed. Retry from the saved input.",
+                    "Something went wrong on our side. Try again in a moment.",
                     j["state"],
                     True,
                 )

@@ -2,6 +2,9 @@ import { useEffect, useRef, useState } from "react";
 import {
   artifact,
   Failure,
+  fileName,
+  keepsPackage,
+  reading,
   request,
   stages,
   upload,
@@ -26,6 +29,8 @@ export function useBook() {
     [cover, setCover] = useState<File | null>(null),
     [expired, setExpired] = useState(false),
     [offline, setOffline] = useState(false);
+  const [language, setLanguage] = useState(""),
+    [adjusting, setAdjusting] = useState(false);
   const [proof, setProof] = useState("");
   const [challenge, setChallenge] = useState(0);
   const generation = useRef(0);
@@ -50,6 +55,33 @@ export function useBook() {
     setOffline(false);
     setBusy(false);
     setProof("");
+    setLanguage("");
+    setAdjusting(false);
+  }
+  function adopt(a: Analysis) {
+    setInfo(a);
+    const metadata = {
+      title: a.metadata.title || "",
+      author: a.metadata.author || "",
+      language: a.metadata.language || "en",
+      publisher: a.metadata.publisher || "",
+      isbn: a.metadata.isbn || "",
+    };
+    setSettings((prev) => {
+      if (prev) return prev;
+      // A repaired EPUB was converted without metadata, which a template needs.
+      if (a.lastConfig)
+        return { ...a.lastConfig, metadata: a.lastConfig.metadata || metadata };
+      return {
+        mode: a.recommendedMode,
+        template: a.template || null,
+        metadata,
+        toc: a.toc,
+        coverId: null,
+        removeRunning: !!a.runningMatter,
+        chapters: {},
+      };
+    });
   }
   function fail(e: unknown) {
     if (e instanceof Failure && e.status === 410) {
@@ -139,38 +171,19 @@ export function useBook() {
         go(2);
         const updated = await request<Job>(
           "analyze",
-          { id: j.id, revision: j.revision },
+          { id: j.id, revision: j.revision, language: language || null },
           "POST",
           "analyze-" + j.revision,
         );
         if (!gone) receive(updated);
       } else if (stages[j.state]) {
-        go(["validating", "extracting", "analyzing"].includes(j.state) ? 2 : 5);
+        go(reading.includes(j.state) ? 2 : 5);
       } else if (["cancelled", "failed"].includes(j.state)) {
-        go(5);
+        go(j.error && reading.includes(j.error.stage) ? 2 : 5);
       } else if (j.state === "awaiting_configuration" || j.state === "ready") {
         const a = await request<Analysis>("analysis/" + j.id);
         if (gone) return;
-        setInfo(a);
-        setSettings((prev) => ({
-          ...(prev ||
-            a.lastConfig || {
-              mode: a.recommendedMode,
-              template: a.template || null,
-              metadata:
-                a.format === "epub"
-                  ? null
-                  : {
-                      title: a.metadata.title || "",
-                      author: a.metadata.author || "",
-                      language: a.metadata.language || "en",
-                      publisher: a.metadata.publisher || "",
-                      isbn: a.metadata.isbn || "",
-                    },
-              toc: a.toc,
-              coverId: null,
-            }),
-        }));
+        adopt(a);
         if (j.state === "ready") {
           go(6);
           const result = await artifact(j, "report");
@@ -248,7 +261,7 @@ export function useBook() {
         change({ coverId });
         setCover(null);
       }
-      const meta = settings.metadata;
+      const meta = keepsPackage(info, settings) ? null : settings.metadata;
       const cfg = {
         id: job.id,
         revision: job.revision,
@@ -264,6 +277,15 @@ export function useBook() {
         outputs: ["epub"],
         toc: settings.toc,
         coverId,
+        removeRunning:
+          !!info.runningMatter &&
+          settings.mode !== "preserve_layout" &&
+          (settings.removeRunning ?? true),
+        chapters: Object.fromEntries(
+          (info.chapters?.[settings.mode] || [])
+            .filter((r) => r.detected && settings.chapters?.[r.id] === false)
+            .map((r) => [r.id, false]),
+        ),
       };
       const bytes = await crypto.subtle.digest(
         "SHA-256",
@@ -274,6 +296,7 @@ export function useBook() {
       ).join("");
       const updated = await request<Job>("convert", cfg, "POST", key);
       setReport(null);
+      setAdjusting(false);
       receive(updated);
     });
   }
@@ -297,6 +320,14 @@ export function useBook() {
       ),
     );
   }
+  function adjust() {
+    if (!job) return;
+    void perform(async () => {
+      adopt(await request<Analysis>("analysis/" + job.id));
+      setAdjusting(true);
+      go(3);
+    });
+  }
   function reset() {
     if (
       active &&
@@ -308,13 +339,16 @@ export function useBook() {
       clear();
     });
   }
-  function download(kind: string) {
+  function download() {
     if (!job) return;
     void perform(async () => {
-      const blob = await artifact(job, kind);
+      const blob = await artifact(job, "epub");
       const link = document.createElement("a");
       link.href = URL.createObjectURL(blob);
-      link.download = kind === "epub" ? "book.epub" : "report.json";
+      const kept = !settings || !info || keepsPackage(info, settings);
+      link.download = fileName(
+        (kept ? null : settings.metadata?.title) || info?.metadata.title,
+      );
       link.click();
       setTimeout(() => URL.revokeObjectURL(link.href), 30000);
     });
@@ -323,6 +357,10 @@ export function useBook() {
     caps,
     proof,
     setProof,
+    language,
+    setLanguage,
+    adjusting,
+    adjust,
     challenge,
     file,
     job,

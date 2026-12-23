@@ -1,5 +1,6 @@
 """Read-only Docling source and bounded page rendering."""
 
+import re
 from contextlib import contextmanager
 from hashlib import sha256
 from io import BytesIO
@@ -17,6 +18,7 @@ from pypdf import PdfReader
 from pypdf.errors import PyPdfError
 
 from ..model import Metadata, Page, Source
+from ..reasons import Refusal
 
 
 class Document:
@@ -81,7 +83,7 @@ class Document:
                 or not self.current.success
                 or not self.current.has_image
             ):
-                raise ValueError("Docling could not decode PDF page")
+                raise Refusal("pdf_damaged", "Docling could not decode PDF page")
         if self.current.page_number != index + 1:
             raise ValueError("Unexpected Docling page order")
         return self.current
@@ -94,14 +96,14 @@ def open_pdf(path, *, language, title=None, author=None, publisher=None, isbn=No
         raise ValueError("PDF exceeds 50 MB")
     raw = path.read_bytes()
     if not raw.startswith(b"%PDF-"):
-        raise ValueError("Expected a PDF file")
+        raise Refusal("pdf_damaged", "Expected a PDF file")
     try:
         pdf = Document(raw)
         try:
             if pdf.reader.is_encrypted:
-                raise ValueError("Supply an unlocked PDF")
+                raise Refusal("pdf_locked", "Supply an unlocked PDF")
             if not 1 <= len(pdf) <= 1000:
-                raise ValueError("Expected 1 to 1000 PDF pages")
+                raise Refusal("pdf_pages", "Expected 1 to 1000 PDF pages")
             info = pdf.get_metadata_dict()
             meta = Metadata(
                 title=title or info.get("Title") or None,
@@ -121,7 +123,7 @@ def open_pdf(path, *, language, title=None, author=None, publisher=None, isbn=No
             for i in range(len(pdf)):
                 w, h = pdf.get_page_size(i)
                 if not all(isfinite(v) and 0 < v <= 5000 for v in (w, h)):
-                    raise ValueError("Unsupported page geometry")
+                    raise Refusal("pdf_page_size", "Unsupported page geometry")
                 pages.append(Page(number=i + 1, widthPt=w, heightPt=h))
             source = Source(
                 id="src" + sha256(raw).hexdigest(), format="pdf", pages=pages
@@ -130,13 +132,22 @@ def open_pdf(path, *, language, title=None, author=None, publisher=None, isbn=No
         finally:
             pdf.close()
     except (PyPdfError, RuntimeError) as exc:
-        raise ValueError("Cannot read PDF. Supply an intact, unlocked file.") from exc
+        raise Refusal(
+            "pdf_damaged", "Cannot read PDF. Supply an intact, unlocked file."
+        ) from exc
+
+
+def language_of(pdf):
+    """Read the document language, if the PDF states one."""
+    value = str(pdf.reader.root_object.get("/Lang") or "")
+    found = re.fullmatch(r"([a-zA-Z]{2,3})(?:[-_][a-zA-Z0-9]{1,8})*", value)
+    return found[1].lower() if found else None
 
 
 def render(pdf, index, scale):
     w, h = pdf.get_page_size(index)
     if ceil(w * scale) * ceil(h * scale) > 24_000_000:
-        raise ValueError(f"Page {index + 1} exceeds rendering budget")
+        raise Refusal("pdf_page_size", f"Page {index + 1} exceeds rendering budget")
     result = pdf.page(index)
     if abs(result.page_width - w) > 1 or abs(result.page_height - h) > 1:
         raise ValueError("Inconsistent PDF rendering geometry")

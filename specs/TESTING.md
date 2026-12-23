@@ -21,7 +21,7 @@ Build the fixture library before integrating engines. Use synthetic or authorize
 
 1. Pytest units cover schema round trips, invalid references, routing, template mappings, AI rejection, repair limits and every [state transition](ORCHESTRATION.md). Include duplicate workers, stale results and expiry during generation.
 2. Integration tests run actual enabled converters and EPUBCheck. Inject unavailable engines, provider timeout, exhausted budget, invalid AI labels, failed packaging and process restart. Assert predictable fallbacks, no double billing and no stale publications.
-3. Playwright covers upload through download, keyboard-only use, narrow and wide layouts, incompatible controls, adjustments, refresh, SSE interruption, polling, cancellation, error recovery, expired access and deletion. Verify downloaded bytes match the checked revision.
+3. Playwright covers upload through download, keyboard-only use, narrow and wide browser windows, page turns in the reader, incompatible controls, adjustments, refresh, SSE interruption, polling, cancellation, error recovery, expired access and deletion. Verify downloaded bytes match the checked revision.
 4. Use controlled negative fixtures for mismatched formats, archive limits, unsafe paths, active preview content and cross-session access. Verify no external AI calls without consent, no samples in logs and no remaining job data after purge.
 
 ## Release evidence
@@ -34,7 +34,7 @@ For each enabled route retain fixture IDs, tool versions, gate reports, referenc
 
 ## Local browser checks
 
-Run the [web qualification](../examples/qualify_web.py) using the [local instructions](../README.md#local-web-app). Require a real exported build, synthetic DOCX, real workers and EPUBCheck. Check every step for overflow at 390 and 1440 pixels. Test IDML and INDD rejection, disabled layout, keyboard file selection and navigation, drag and drop, Back, reload, preview navigation and comparison, two checked revisions, interruption of the event stream, cancellation, retry, deletion and forced expiry. Verify each downloaded revision against the corresponding QA hash. Report other browsers and source routes separately.
+Run the [web qualification](../examples/qualify_web.py) using the [local instructions](../README.md#local-web-app). Require a real exported build, synthetic DOCX, real workers and EPUBCheck. Check every step for overflow at 390 and 1440 pixels. Test IDML and INDD rejection, disabled layout, keyboard file selection and navigation, drag and drop, Back, reload, preview navigation and comparison, two checked revisions, interruption of the event stream, cancellation, retry, deletion and forced expiry. Check the locked PDF explanation, language choice, repeated header notice and removal, a chapter correction and the title-based file name. Verify each downloaded revision against the corresponding QA hash. Report other browsers and source routes separately.
 
 ## Phase 13 staging checks
 
@@ -71,10 +71,26 @@ For PDF Preserve changes run tests/test_pdf_fonts.py with tests/test_pdf.py. Exe
 Run `python -m pytest tests/test_word_chapters.py tests/test_word_review.py tests/test_jobs.py` with POI, Redis and EPUBCheck. Check joined chapter headings, navigation, preserved boundaries, automatic repair and internal override compatibility. In the browser verify concise counts, metadata, cover selection and conversion without manual review.
 
 
-Run `python -m pytest tests/test_word_elements.py` with EPUBCheck and CHROMIUM_PATH. Check the 42-category inventory, separate list and table classes, unchanged runs, navigation, cached TOC and unsupported fields, typed patterns, false positives and rendered chapter measurements at 390 pixels. Exercise legacy DOC separately through POI with the Word layout and structure tests.
+Run `python -m pytest tests/test_word_elements.py` with EPUBCheck and CHROMIUM_PATH. Check the 42-category inventory, separate list and table classes, unchanged runs, navigation, cached TOC and converted fields, typed patterns, false positives and rendered chapter measurements at 390 pixels. Exercise legacy DOC separately through POI with the Word layout and structure tests.
 
-Run `python -m pytest tests/test_word_layout.py` with POI and EPUBCheck. The synthetic binary fixture is read directly. Do not launch desktop office software or query printers. Verify Roman and decimal section numbering, inline and inherited breaks, continuous sections, saved wraps, front matter, unsupported headers, direct CSS breaks, navigation and spine entries. The browser journey checks region assignments and downloads the five-section Classic result.
+Run `python -m pytest tests/test_word_layout.py` with POI and EPUBCheck. The synthetic binary fixture is read directly. Do not launch desktop office software or query printers. Verify Roman and decimal section numbering, inline and inherited breaks, continuous sections, saved wraps, front matter, left-out headers, direct CSS breaks, navigation and spine entries. The browser journey checks region assignments and downloads the five-section Classic result.
 
 Set CHROMIUM_PATH and run python -m pytest tests/test_engine.py -k word_preset to check computed title sizes, heading margins, alignment, paragraph spacing, opening indents and dedication styling in the exported XHTML. Run python -m examples.qualify for EPUBCheck and navigation across all three presets and Preserve.
 
 Run python -m pytest tests/test_word_structure.py with EPUBCheck and POI for unstyled Word input, explicit heading hierarchy, false positives, metadata, ordered content and navigation across all presets and Preserve. The browser exercise includes a plain two-chapter DOCX with an unlabeled title page.
+
+## Conversion review fixes
+
+Run `python -m pytest tests/test_word_simplify.py tests/test_chapters.py tests/test_pdf_reflow.py tests/test_pdf.py tests/test_jobs.py` with POI, Redis and EPUBCheck. Check that simplified features keep their text and warn, chapter choices move only section and contents entries, hyphens and page breaks rejoin prose, one complex page does not make the whole book pictures, oversized fixed layouts lower their quality, and refusals reach the page as fixed sentences without worker text.
+
+## Generated files
+
+Run `python -m pytest tests/test_markup.py`. It checks file names, joined runs, that every ID has a link and every class a rule, stylesheet pruning and order, and that an edited page is detected. After changing the markup or stylesheet, also build the same books before and after and compare each visible character's position and style in Chromium.
+
+## Restyled EPUB
+
+Run `python -m pytest tests/test_epub_source.py tests/test_jobs.py` with Redis and EPUBCheck. Check that EPUBs from BookHiiv and other tools keep text, emphasis, links, notes, lists, tables and pictures in every template, that unsupported content withholds templates with a reason, and that repair without a template still works. The [web journey](../examples/qualify_web.py) re-uploads a downloaded book, repairs it, then applies a template.
+
+## Web styling
+
+A few class names carry no style and exist for the browser checks: pick, hero, formats, drop, features, supported, facts, chapters, reader, pager and mobile-step. After changing styles, run `npm.cmd --prefix apps/web run check` and the [web journey](../examples/qualify_web.py), then review its screenshots at 390 and 1440 pixels.

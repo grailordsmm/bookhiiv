@@ -18,4 +18,4 @@ This release grouping is a development default based on the priorities in the di
 - Preserve the author's words, reading order and meaningful formatting. Explain reflow limitations before conversion. Surface uncertain decisions for review.
 - Deliver a checked EPUB. Avoid guarantees of retailer acceptance or exact appearance across readers.
 - Expose only enabled capabilities and actual results. A user can change the design without uploading again during the session, delete files immediately or let them expire.
-- A successful journey ends with an accessible preview, a downloadable EPUB and an accurate QA report. See [acceptance tests](TESTING.md).
+- A successful journey ends with an accessible preview, a downloadable EPUB and an accurate validation summary. See [acceptance tests](TESTING.md).

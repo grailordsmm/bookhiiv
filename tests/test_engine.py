@@ -8,6 +8,7 @@ from lxml import etree as ET
 
 from backend.epub import build, compare, convert
 from backend.model import Book
+from backend.reasons import Refusal
 from backend.word import extract
 
 
@@ -43,12 +44,12 @@ def test_book(manuscript, style, tmp_path):
     with ZipFile(path) as z:
         assert z.namelist()[0] == "mimetype"
         assert z.getinfo("mimetype").compress_type == 0
-        page = ET.fromstring(z.read("EPUB/c1.xhtml"))
+        page = ET.fromstring(z.read("EPUB/chapter-1.xhtml"))
         assert page.find(".//{*}em").text == "quiet"
         assert page.find(".//{*}br").tail == "Next line"
         assert "A  quiet sea <3 山" in "".join(page.itertext())
         if style == "preserve" and book.styles["s2"].indentPt:
-            assert b"text-indent:1.5em" in z.read("EPUB/book.css")
+            assert b"text-indent: 1.5em" in z.read("EPUB/style.css")
     assert manuscript.read_bytes() == source
 
 
@@ -56,8 +57,9 @@ def test_reject_unhandled_objects(tmp_path):
     d = Document()
     d.add_table(rows=1, cols=1)
     d.save(tmp_path / "table.docx")
-    with pytest.raises(ValueError, match="tbl"):
+    with pytest.raises(Refusal) as stop:
         extract(tmp_path / "table.docx", language="en")
+    assert stop.value.code == "word_empty"
 
 
 def test_detect_content_loss(manuscript, tmp_path):
@@ -114,7 +116,7 @@ def test_word_preset(
     build(book, mode, output)
     compare(book, output, mode)
     with ZipFile(output) as archive:
-        for name in ("book.css", "c1.xhtml", "c2.xhtml"):
+        for name in ("style.css", "title-page.xhtml", "chapter-1.xhtml"):
             (tmp_path / name).write_bytes(archive.read("EPUB/" + name))
     if not os.getenv("CHROMIUM_PATH"):
         pytest.skip("Set CHROMIUM_PATH for rendered preset checks")
@@ -129,13 +131,13 @@ def test_word_preset(
                 "(el, prop) => parseFloat(getComputedStyle(el)[prop])", prop
             )
 
-        page.goto((tmp_path / "c1.xhtml").as_uri())
+        page.goto((tmp_path / "title-page.xhtml").as_uri())
         assert size(".book-title", "fontSize") == pytest.approx(16 * title)
         assert (
             page.locator(".dedication").evaluate("el => getComputedStyle(el).fontStyle")
             == "italic"
         )
-        page.goto((tmp_path / "c2.xhtml").as_uri())
+        page.goto((tmp_path / "chapter-1.xhtml").as_uri())
         assert (
             page.locator("body")
             .evaluate("el => getComputedStyle(el).fontFamily")
@@ -148,7 +150,9 @@ def test_word_preset(
         assert size("h1", "marginTop") == pytest.approx(16 * heading * top)
         assert size("h1", "marginBottom") == pytest.approx(16 * heading * bottom)
         assert size("h1 + p", "lineHeight") == pytest.approx(16 * leading)
-        assert size("h1 + p", "textIndent") == size(".scene + p", "textIndent") == 0
+        assert (
+            size("h1 + p", "textIndent") == size(".scene-break + p", "textIndent") == 0
+        )
         assert size(".paragraph + .paragraph", "textIndent") == pytest.approx(
             16 * indent
         )

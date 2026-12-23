@@ -47,7 +47,8 @@ def inspect_margins(package, layout, warnings):
             package.read(name), ET.XMLParser(resolve_entities=False, no_network=True)
         )
         instructions = []
-        for el in root.iter():
+        complex_part = False
+        for el in root.iter(ET.Element):
             tag = ET.QName(el).localname
             if tag in {
                 "drawing",
@@ -59,14 +60,16 @@ def inspect_margins(package, layout, warnings):
                 "ins",
                 "del",
             }:
-                raise ValueError("Review complex Word header or footer")
+                complex_part = True
             if tag == "instrText":
                 instructions.append(el.text or "")
             if tag == "fldSimple":
                 instructions.append(el.get(qn("w:instr"), ""))
         layout.pageFields += sum(bool(PAGE.match(s)) for s in instructions)
-        if not instructions and not any(
-            (n.text or "").strip() for n in root.iter(qn("w:t"))
+        if (
+            not complex_part
+            and not instructions
+            and not any((n.text or "").strip() for n in root.iter(qn("w:t")))
         ):
             continue
         if name.startswith("word/header"):

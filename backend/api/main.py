@@ -3,12 +3,13 @@
 import hmac
 import json
 import os
+import re
 import secrets
 import time
 from io import BytesIO
 from pathlib import Path
 from typing import Annotated, Literal
-from urllib.parse import urlsplit
+from urllib.parse import quote, urlsplit
 
 from fastapi import FastAPI, File, Form, Request, Response, UploadFile
 from fastapi.exceptions import RequestValidationError
@@ -65,10 +66,17 @@ class Job(Revision):
     id: Id
 
 
+LANGUAGE = "^[a-zA-Z]{2,3}(-[a-zA-Z0-9]{1,8})*$"
+
+
+class Analysis(Job):
+    language: str | None = Field(None, pattern=LANGUAGE, max_length=50)
+
+
 class Metadata(Strict):
     title: Text
     author: Text
-    language: str = Field(pattern="^[a-zA-Z]{2,3}(-[a-zA-Z0-9]{1,8})*$", max_length=50)
+    language: str = Field(pattern=LANGUAGE, max_length=50)
     isbn: Text | None = None
     publisher: Text | None = None
 
@@ -87,6 +95,8 @@ class Config(Job):
     autoRepair: bool = True
     outputs: list[Literal["epub"]] = Field(min_length=1, max_length=1)
     wordOverrides: dict[Text, Text] = Field(default_factory=dict, max_length=1000)
+    chapters: dict[Text, bool] = Field(default_factory=dict, max_length=1000)
+    removeRunning: bool = False
     decisions: list[Decision] = Field(default_factory=list, max_length=20)
 
 
@@ -398,10 +408,7 @@ def cover(
 ):
     with store.lock(key):
         j = authorized(request, key)
-        check(
-            j["revision"] == revision
-            and j["state"] in ("awaiting_configuration", "ready")
-        )
+        check(j["revision"] == revision and configurable(j))
         check(
             facts(j)["cover"]
             and file.size
@@ -430,6 +437,24 @@ def cover(
         return {"coverId": ident}
 
 
+def configurable(j):
+    return j["state"] in ("awaiting_configuration", "ready") or (
+        j["state"] == "failed" and bool(j.get("adjustable"))
+    )
+
+
+def native(j, mode):
+    """An EPUB that keeps its own package, so there are no book settings."""
+    return j["format"] == "epub" and mode != TEMPLATE
+
+
+def model(j, config):
+    """The stored book version that a configuration converts."""
+    if (config or {}).get("removeRunning"):
+        return "book-trimmed.json", j.get("trimmedHash")
+    return "book.json", j.get("modelHash")
+
+
 def configuration(j, body):
     info = facts(j)
     decisions = {d.issueId: d.optionId for d in body.decisions}
@@ -447,6 +472,21 @@ def configuration(j, body):
             "word_review",
             "Use the offered Word elements and a template.",
         )
+    offered = {r["id"] for r in info.get("chapters", {}).get(body.mode, [])}
+    check(
+        body.chapters.keys() <= offered,
+        422,
+        "chapters",
+        "Use the offered chapter choices.",
+    )
+    check(
+        not body.removeRunning
+        or bool(info.get("runningMatter"))
+        and body.mode != "preserve_layout",
+        422,
+        "running_matter",
+        "This file has no repeated page headers to remove.",
+    )
     check(
         body.mode in info["modes"]
         and (
@@ -457,7 +497,7 @@ def configuration(j, body):
         and body.outputs == ["epub"]
         and body.toc == info["toc"]
         and (body.coverId is None or body.coverId in j["covers"])
-        and (body.metadata is None) == (j["format"] == "epub")
+        and (body.metadata is None) == native(j, body.mode)
         and len(decisions) == len(body.decisions) == len(issues)
         and all(decisions.get(i["issueId"]) in i["options"] for i in issues),
         422,
@@ -482,8 +522,9 @@ def submit(request, key, body, action):
         config = None
         if action == "analyze":
             check(j["state"] == "uploaded")
+            j["language"] = body.language
         elif action == "convert":
-            check(j["state"] in ("awaiting_configuration", "ready"))
+            check(configurable(j))
             config = configuration(j, body)
         else:
             check(
@@ -501,10 +542,11 @@ def submit(request, key, body, action):
             )
         if action == "convert":
             base = store.root / key / j["baseline"]
-            if j.get("modelHash"):
-                model = base / "book.json"
+            name, expected = model(j, config)
+            if expected:
+                stored = base / name
                 check(
-                    model.is_file() and digest(model.read_bytes()) == j["modelHash"],
+                    stored.is_file() and digest(stored.read_bytes()) == expected,
                     409,
                     "checkpoint",
                     "Baseline changed. Upload a new source.",
@@ -517,7 +559,7 @@ def submit(request, key, body, action):
 
 
 @app.post("/api/analyze", status_code=202)
-def analyze(request: Request, body: Job):
+def analyze(request: Request, body: Analysis):
     return submit(request, body.id, body, "analyze")
 
 
@@ -585,15 +627,27 @@ def preview(
         j = authorized(request, key)
         check(j["state"] == "ready" and (revision is None or revision == j["revision"]))
         if source:
+            config = j.get("config") or {}
             check(
-                j.get("modelHash"), 404, "source", "Source comparison is unavailable."
+                j.get("modelHash") and not native(j, config.get("mode")),
+                404,
+                "source",
+                "Source comparison is unavailable.",
             )
+            from ..chapters import apply_outline
             from ..model import Book
 
-            raw = (store.root / key / j["baseline"] / "book.json").read_bytes()
-            check(digest(raw) == j["modelHash"])
+            name, expected = model(j, config)
+            raw = (store.root / key / j["baseline"] / name).read_bytes()
+            check(digest(raw) == expected)
             book = Book.model_validate_json(raw)
+            if config.get("mode") != TEMPLATE or j["format"] in ("pdf", "epub"):
+                book = apply_outline(book, config.get("chapters", {}))
+            report = json.loads(
+                (store.root / key / j["published"] / "report.json").read_bytes()
+            )
             return {
+                "coverPage": bool(report.get("coverPage")),
                 "sections": [
                     "\n\n".join(
                         "".join(r.text or "\n" for r in b.runs)
@@ -602,7 +656,7 @@ def preview(
                         if b.runs
                     )
                     for sec in book.chapters()
-                ]
+                ],
             }
         return Response(
             (store.root / key / j["published"] / "preview.html").read_bytes(),
@@ -633,6 +687,18 @@ def ticket(request: Request, key: Id, body: Ticket):
         return {"token": value, "expiresAt": iso(deadline)}
 
 
+def saved_name(j, name):
+    """Name the EPUB after the book, without characters that file systems reject."""
+    title = ((j.get("config") or {}).get("metadata") or {}).get("title") or ""
+    title = re.sub(r'[<>:"/\\|?*\x00-\x1f\x7f]+', " ", title)
+    title = " ".join(title.split()).strip(". ")[:100].strip(". ")
+    if not title or name != "book.epub":
+        return name
+    if re.fullmatch(r"(?:con|prn|aux|nul|com\d|lpt\d)", title, re.IGNORECASE):
+        title += " book"
+    return title + ".epub"
+
+
 @app.get("/api/download/{key}")
 def download(request: Request, key: Id, kind: Literal["epub", "report"]):
     with store.lock(key):
@@ -660,7 +726,10 @@ def download(request: Request, key: Id, kind: Literal["epub", "report"]):
         return Response(
             (store.root / key / j["published"] / name).read_bytes(),
             media_type=mime,
-            headers={"Content-Disposition": f'attachment; filename="{name}"'},
+            headers={
+                "Content-Disposition": f'attachment; filename="{name}"; '
+                f"filename*=UTF-8''{quote(saved_name(j, name))}"
+            },
         )
 
 

@@ -14,8 +14,8 @@ SPECIAL = {
     "dialogue": "dialogue",
     "block quotation": "quote",
     "image caption": "caption",
-    "scene break": "scene",
-    "toc heading": "existing-toc",
+    "scene break": "scene-break",
+    "toc heading": "contents-title",
     "footnote text": "footnotes",
     "endnote text": "endnotes",
 }
@@ -84,7 +84,7 @@ def opening_roles(
         if names[i] in SPECIAL:
             roles[i] = SPECIAL[names[i]]
         if names[i] == "toc heading" or (english and key in CONTENTS):
-            roles[i] = "existing-toc"
+            roles[i] = "contents-title"
             toc = True
             starts.pop(i, None)
             continue
@@ -121,7 +121,7 @@ def opening_roles(
             and (
                 key.startswith("published by ")
                 or any(
-                    roles.get(j) in ("book-title", "byline", "copyright")
+                    roles.get(j) in ("book-title", "author-name", "copyright")
                     for j in visible[:offset]
                 )
             )
@@ -181,7 +181,7 @@ def body_roles(
             "note",
         ):
             roles[i] = {
-                "sceneBreak": "scene",
+                "sceneBreak": "scene-break",
                 "note": "endnotes" if "endnotes.xml" in b.sourceRef else "footnotes",
             }.get(b.type, b.type)
         if b.type == "paragraph" and i not in roles and not b.level:
@@ -232,7 +232,7 @@ def body_roles(
             elif len(lines) >= 3 and all(len(line.split()) <= 10 for line in lines):
                 roles[i] = "verse"
             elif re.fullmatch(r"(?:[*#•⁂❦◆~]\s*){3,}|[⁂❦◆]", value):
-                roles[i] = "scene"
+                roles[i] = "scene-break"
             elif (
                 prev is not None
                 and (
@@ -277,7 +277,7 @@ def body_roles(
             "chapter-subtitle",
             "section-title",
             "subheading",
-            "scene",
+            "scene-break",
         ):
             opening = True
         elif b.type == "paragraph" and value and i not in roles and i not in starts:

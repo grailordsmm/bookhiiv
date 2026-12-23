@@ -44,7 +44,7 @@ def required_faces(book):
             weight = 700 if "bold" in r.marks else 400
             if not label and style.sourceName in {"section-title", "part-title"}:
                 weight = 700
-            if style.sourceName in {"byline", "subtitle"}:
+            if style.sourceName in {"author-name", "subtitle"}:
                 weight = (
                     300 if family == "Oswald" else 700 if "bold" in r.marks else 400
                 )

@@ -25,7 +25,7 @@ python -m backend tests/fixtures/styled.doc out/legacy.epub --language en --desi
 python -m backend out/book.epub out/checked.epub
 ```
 
-Word accepts classic, modern, elegant or preserve. Supply --title and --author when missing. Optional --publisher, --isbn and --cover add metadata or a local PNG, JPEG or GIF cover. The recommendation is advisory. Use --no-repair to disable safe fixes. Existing EPUBs keep their version and design. Never overwrite the source.
+Word accepts classic, modern, elegant or preserve. Supply --title and --author when missing. Optional --publisher, --isbn and --cover add metadata or a local PNG, JPEG or GIF cover. The recommendation is advisory. Use --no-repair to disable safe fixes. Existing EPUBs keep their version and design unless you pass --design classic, modern or elegant, which builds a restyled EPUB 3. Never overwrite the source.
 
 The command prints a JSON report on standard output. Check inferred headings, substitutions and validation messages. An unresolved validation error returns a nonzero status and no output EPUB. Use only trusted local files until the public worker sandbox is implemented. No office software or printer integration is used.
 
@@ -42,7 +42,7 @@ $env:HF_HUB_OFFLINE = "1"
 
 Inspect `analysis.layoutReview` for column pages. A disagreement can reflect omitted margins or a different reading order. Review warnings against the source. Model output never replaces extracted text.
 
-Choose a layout explicitly. Reflowable output uses a Word design and lets readers resize text. Fixed layout preserves each page as an image, losing text search, selection and interactive links. Both require a language. Supply `--title` and `--author` if the PDF lacks usable metadata.
+Choose a layout explicitly. Reflowable output uses a Word design and lets readers resize text. Fixed layout preserves each page as an image, losing text search, selection and interactive links. Pages of a reflowable PDF that cannot be read reliably are kept as pictures with a warning. Both require a language. Supply `--title` and `--author` if the PDF lacks usable metadata.
 
 Install the English OCR data for scanned or mixed reflow. The installer verifies the download and conversion runs locally. These examples use the QA sample generator.
 
@@ -55,7 +55,7 @@ python -m backend out/pdf/mixed.pdf out/mixed.epub --layout reflowable --languag
 python -m backend out/pdf/illustrated.pdf out/illustrated.epub --layout fixed --language en
 ```
 
-Review the reported reading order and OCR against the original. Repeated headers and footers stay unless you request removal. See [PDF limits and results](specs/QUALIFICATION.md#phase-8--pdf).
+Review the reported reading order and OCR against the original. In the CLI, repeated headers and footers stay unless you request removal. The web app offers to leave them out when they clearly repeat. See [PDF limits and results](specs/QUALIFICATION.md#phase-8--pdf).
 
 ## Local web app
 
@@ -70,7 +70,7 @@ python -m examples.local_web
 
 Open [BookHiiv](http://localhost:8012) in Chromium. Use the exact localhost address so the browser accepts the session cookies. The launcher starts its own temporary Redis instance, API, standard and heavy workers and cleanup process. Stop the stack with Ctrl+C or run `New-Item -ItemType File -Force out/stop-local-web` from the repository root. Stopping discards temporary sessions. Rebuild after frontend edits.
 
-Use trusted files only. Keep this development server on loopback. The 50 MB upload limit applies to DOC, DOCX, PDF and EPUB. Each conversion produces a checked EPUB and a separate QA report.
+Use trusted files only. Keep this development server on loopback. The 50 MB upload limit applies to DOC, DOCX, PDF and EPUB. Each conversion produces a checked EPUB. Its QA report is available through the API.
 
 For [browser qualification](specs/QUALIFICATION.md#phase-12--frontend), install Playwright Chromium or set CHROMIUM_PATH and run `python -m examples.qualify_web` after building. It uses a separate disposable HTTPS service and writes synthetic screenshots and report.json under out/web-qualification.
 
@@ -113,7 +113,7 @@ Install POI and set EPUBCHECK_JAR before running the full integration suite. The
 
 ## Automatic Word structure
 
-Supported DOC files are converted to temporary DOCX files automatically. This runs locally without Word or a printer. For legacy files containing unsupported objects such as tables, images or linked notes, save a DOCX copy in your editor and upload it instead.
+Supported DOC files are converted to temporary DOCX files automatically. This runs locally without Word or a printer. Tables, images, lists and links are kept. DOC files with footnotes or endnotes need a DOCX copy saved in your editor.
 
 Analyze shows a short summary and a recommendation. Preserve formatting keeps source styles and explicit page boundaries while letting text flow across screens. Classic, Modern and Elegant apply [42 categories of book elements](specs/FORMATTING-ENGINE.md#fixed-word-presets-version-3). Both paths keep a chapter number and its adjacent heading together with a single contents entry. A standalone empty Contents page can receive linked chapter entries.
 
@@ -166,7 +166,7 @@ python -m backend out/input.pdf out/pages.epub --layout fixed --fixed-dpi 108 --
 python -m examples.audit_outputs out/reference.epub out/reflow.epub
 ```
 
-Use margin removal only after reviewing recurring print elements. Fixed PDF output defaults to 144 dpi. Choose 108 or 96 dpi explicitly to reduce raster size at the cost of zoom detail.
+Use margin removal only after reviewing recurring print elements. Fixed PDF output defaults to 144 dpi and is compressed automatically only when the EPUB would be too large. Choose a resolution explicitly to turn that off.
 
 ### PDF Preserve fonts
 

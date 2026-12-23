@@ -46,7 +46,7 @@ def test_unmarked_book(tmp_path):
     assert [d["role"] for d in decisions] == [
         "book-title",
         "subtitle",
-        "byline",
+        "author-name",
         "copyright",
         "copyright",
         "dedication",
@@ -121,16 +121,17 @@ def test_verified_presets_and_preserve(tmp_path):
         assert original == book.model_dump_json()
         with ZipFile(path) as z:
             nav = ET.fromstring(z.read("EPUB/nav.xhtml"))
-            front = ET.fromstring(z.read("EPUB/c1.xhtml"))
             if mode == "preserve":
                 assert len(nav.findall(".//{*}a")) == 1
                 assert "detectedElements" not in report
-                assert b"book-title" not in z.read("EPUB/c1.xhtml")
+                pages = [n for n in z.namelist() if n.endswith(".xhtml")]
+                assert not any(b"book-title" in z.read(n) for n in pages)
                 continue
             assert len(nav.findall(".//{*}a")) == 4
+            front = ET.fromstring(z.read("EPUB/title-page.xhtml"))
             assert "book-title" in front.find(".//{*}p").get("class")
-            assert "dedication" in z.read("EPUB/c1.xhtml").decode()
-            chapter = ET.fromstring(z.read("EPUB/c2.xhtml"))
+            assert "dedication" in z.read("EPUB/title-page.xhtml").decode()
+            chapter = ET.fromstring(z.read("EPUB/chapter-1.xhtml"))
             assert chapter.find(".//{*}h1").text == "The Beginning"
             assert "chapter-number" in chapter.find(".//{*}p").get("class")
             assert b"Publisher title" in z.read("EPUB/content.opf")

@@ -1,5 +1,5 @@
 body { font-family: Georgia, serif; line-height: 1.5; text-align: justify; }
-.book-title,.subtitle,.byline,.publisher,.dedication,.part-title,.chapter-number,.chapter-title,.chapter-subtitle { text-align: center; }
+.book-title,.subtitle,.author-name,.publisher,.dedication,.part-title,.chapter-number,.chapter-title,.chapter-subtitle { text-align: center; }
 .book-title { font-size: 2.2em; }
 h1,.chapter-title { font-size: 1.8em; margin: 3em 0 2em; font-weight: bold; text-align: center; }
 .chapter-subtitle { font-style: italic; }
@@ -8,14 +8,14 @@ h1,.chapter-title { font-size: 1.8em; margin: 3em 0 2em; font-weight: bold; text
 li .paragraph,td .paragraph,th .paragraph { text-indent: 0; }
 .half-title { font-size: 1.55em; margin: 4em 0 2em; text-align: center; font-weight: bold; }
 .subtitle { font-size: 1.3em; margin: 0 0 1.6em; text-align: center; }
-.byline { font-size: 1.15em; margin: 1.6em 0 .6em; text-align: center; }
+.author-name { font-size: 1.15em; margin: 1.6em 0 .6em; text-align: center; }
 .publisher { font-size: 0.95em; margin: 2em 0 0; text-align: center; }
 .copyright { font-size: 0.85em; margin: 0 0 .6em; text-align: left; }
 .isbn { font-size: 0.85em; margin: .6em 0; text-align: left; overflow-wrap: anywhere; }
 .dedication { font-size: 1em; margin: 3em 8% 1em; text-align: center; }
 .epigraph { font-size: 1em; margin: 2em 10%; text-align: left; }
 .toc-entry { font-size: 1em; margin: 0 0 .5em; text-align: left; overflow-wrap: anywhere; }
-.existing-toc { font-size: 1.6em; margin: 2.5em 0 1.5em; text-align: center; font-weight: bold; break-after: avoid; }
+.contents-title { font-size: 1.6em; margin: 2.5em 0 1.5em; text-align: center; font-weight: bold; break-after: avoid; }
 .foreword { font-size: 1.6em; margin: 2.5em 0 1.5em; text-align: center; font-weight: bold; break-after: avoid; }
 .preface { font-size: 1.6em; margin: 2.5em 0 1.5em; text-align: center; font-weight: bold; break-after: avoid; }
 .introduction { font-size: 1.6em; margin: 2.5em 0 1.5em; text-align: center; font-weight: bold; break-after: avoid; }
@@ -43,7 +43,7 @@ li .paragraph,td .paragraph,th .paragraph { text-indent: 0; }
 .body-paragraph { font-size: 1em; margin: 0; text-align: justify; text-indent: 1.2em; }
 .dialogue { font-size: 1em; margin: 0; text-align: justify; text-indent: 1.2em; }
 .quote { font-size: 0.95em; margin: 1.2em 8%; text-align: left; }
-.scene { font-size: 1em; margin: 1.6em auto; text-align: center; }
+.scene-break { font-size: 1em; margin: 1.6em auto; text-align: center; }
 .verse { font-size: 1em; margin: 1em 6%; text-align: left; }
 .caption { font-size: 0.9em; margin: .4em 0 1em; text-align: center; }
 .list { font-size: 1em; margin: 1em 0; text-align: left; padding-left: 1.6em; }

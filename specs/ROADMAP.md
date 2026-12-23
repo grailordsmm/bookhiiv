@@ -26,7 +26,8 @@ Phases 0–6 implemented for the tested local profiles in [qualification](QUALIF
 | 17 | [Word pagination and automatic structure](FORMATTING-ENGINE.md#automatic-word-structure) | Check DOC and DOCX page boundaries, front matter, chapter navigation, direct conversion, preset exports and browser analysis |
 | 18 | [Word element detection and styling](FORMATTING-ENGINE.md#fixed-word-presets-version-3) | Verify all 42 categories across three preset exports, contents handling, ambiguous prose and source integrity |
 | 19 | Word confidence and evidence | Check explicit, contextual and ambiguous lines on the immutable source |
-| 20 | Editable Word structure | Validate role changes, reset, navigation, revision isolation and template-only behavior |
+| 20 | Internal Word role corrections | Validate role changes, navigation, revision isolation and template-only behavior through the API. The earlier review panel was removed from the web app |
+| 21 | Conversion review fixes | Convert rich Word and PDF features with warnings, explain refusals, correct chapters, offer header removal and pass the [recorded checks](QUALIFICATION.md#phase-21--conversion-review-fixes) |
 
 ## Open decisions
 

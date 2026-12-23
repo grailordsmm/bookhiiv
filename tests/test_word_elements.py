@@ -1,6 +1,7 @@
 """End-to-end Word role inventory, ordered text, navigation and preset checks."""
 
 import os
+import re
 from pathlib import Path
 from zipfile import ZipFile
 
@@ -19,13 +20,13 @@ FRONT = [
     "half-title",
     "book-title",
     "subtitle",
-    "byline",
+    "author-name",
     "publisher",
     "copyright",
     "isbn",
     "dedication",
     "epigraph",
-    "existing-toc",
+    "contents-title",
     "foreword",
     "preface",
     "introduction",
@@ -43,7 +44,7 @@ BODY = [
     "body-paragraph",
     "quote",
     "dialogue",
-    "scene",
+    "scene-break",
     "verse",
     "caption",
     "list",
@@ -168,24 +169,25 @@ def test_all_preset_classes(mode, tmp_path):
     assert report["epubcheck"] == "passed"
     assert EXPECTED <= report["elementCounts"].keys()
     with ZipFile(target) as z:
-        assert css in z.read("EPUB/book.css").decode()
+        rules = z.read("EPUB/style.css").decode()
+        assert all(re.search(rf"\.{role}\b", rules) for role in EXPECTED)
         classes = set()
         for name in z.namelist():
-            if name.startswith("EPUB/c") and name.endswith(".xhtml"):
+            if name.endswith(".xhtml") and name != "EPUB/nav.xhtml":
                 for el in ET.fromstring(z.read(name)).iter():
                     classes.update(el.get("class", "").split())
         assert EXPECTED <= classes
         if os.getenv("CHROMIUM_PATH"):
             from playwright.sync_api import sync_playwright
 
-            for filename in ("book.css", "c12.xhtml"):
+            for filename in ("style.css", "chapter-1.xhtml"):
                 (tmp_path / filename).write_bytes(z.read("EPUB/" + filename))
             with sync_playwright() as pw:
                 browser = pw.chromium.launch(
                     executable_path=os.environ["CHROMIUM_PATH"]
                 )
                 page = browser.new_page(viewport={"width": 390, "height": 720})
-                page.goto((tmp_path / "c12.xhtml").as_uri())
+                page.goto((tmp_path / "chapter-1.xhtml").as_uri())
 
                 def size(role, prop="fontSize"):
                     return page.locator("." + role).first.evaluate(
@@ -236,14 +238,15 @@ def test_saved_toc(tmp_path):
     result, decisions = prepare(book)
     assert [x.label for x in result.toc] == ["Contents", "Chapter 1", "Chapter 2"]
     assert [x["role"] for x in decisions[:3]] == [
-        "existing-toc",
+        "contents-title",
         "toc-entry",
         "toc-entry",
     ]
     code.text = " DATE "
     d.save(path)
-    with pytest.raises(ValueError, match="unsupported Word field"):
-        extract(path, language="en")
+    dated = extract(path, language="en")
+    assert [b.runs[0].text for b in dated.blocks()][1:3] == ["Chapter 1", "Chapter 2"]
+    assert not any(w.code == "saved_toc" for w in dated.warnings)
 
 
 def test_plain_text_patterns(tmp_path):
@@ -268,7 +271,7 @@ def test_plain_text_patterns(tmp_path):
     doc.save(path)
     result, _ = prepare(extract(path, language="en"))
     assert [b.wordRole for b in result.blocks()] == [
-        "existing-toc",
+        "contents-title",
         "toc-entry",
         "toc-entry",
         "chapter-title",

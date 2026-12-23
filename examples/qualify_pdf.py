@@ -43,7 +43,9 @@ def main():
             with ZipFile(dest) as z:
                 for key in z.namelist():
                     if key.startswith("EPUB/"):
-                        (staging / Path(key).name).write_bytes(z.read(key))
+                        target = staging / key.removeprefix("EPUB/")
+                        target.parent.mkdir(exist_ok=True)
+                        target.write_bytes(z.read(key))
             page.goto((staging / "nav.xhtml").as_uri())
             links = page.locator("nav a").count()
             assert links == {"illustrated": 2, "novel": 3}.get(name, 1)

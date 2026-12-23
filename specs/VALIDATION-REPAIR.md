@@ -13,6 +13,8 @@ Normalize only documented differences such as line endings and equivalent Unicod
 
 ## Repair decisions
 
+- Check a generated EPUB against Book JSON character by character, including marks, links, IDs, classes, file names and the exact stylesheet.
+- Keep the DOCTYPE when a repair rewrites a file, and ignore it when comparing content.
 - With autoRepair enabled, fix deterministic packaging, MIME declarations, missing manifest entries for known assets and uniquely resolvable references. Repair IDs only when every inbound target is known. Report each change.
 - Apply unambiguous style repairs with evidence. Ask before changing uncertain style mapping, reading order, navigation hierarchy or anything that could affect content. Show proposed differences. Never remove content to clear an error.
 - Work on a separate candidate. Development default is at most two repair passes. Stop earlier if findings repeat, no progress occurs, content changes unexpectedly or repair is disabled. Revalidate after every pass. Reject regressions.

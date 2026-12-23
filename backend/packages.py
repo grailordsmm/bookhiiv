@@ -5,7 +5,7 @@ import unicodedata
 from zipfile import ZIP_DEFLATED, ZIP_STORED
 
 
-def inspect_package(z):
+def inspect_package(z, *, opaque=None):
     entries = z.infolist()
     if len(entries) > 2000 or sum(e.file_size for e in entries) > 100_000_000:
         raise ValueError("Package exceeds expansion limits")
@@ -24,12 +24,15 @@ def inspect_package(z):
             or e.flag_bits & 1
             or e.compress_type not in (ZIP_STORED, ZIP_DEFLATED)
             or e.file_size > max(65536, e.compress_size * 200)
-            or name.endswith(
+            or not (opaque and name.startswith(opaque))
+            and name.endswith(
                 (".zip", ".docx", ".epub", ".idml", ".jar", ".exe", ".vba", ".js")
             )
         ):
             raise ValueError("Unsafe archive member")
         seen.add(name)
+        if opaque and name.startswith(opaque):
+            continue
         with z.open(e) as part:
             if part.read(4) in (b"PK\x03\x04", b"PK\x05\x06"):
                 raise ValueError("Nested package")

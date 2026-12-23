@@ -11,7 +11,7 @@ from .ai.engine import analyze
 from .ai.local import Local
 from .ai.session import Session, external_session
 from .epub import MODES, convert
-from .quality import ReviewRequired, qualify
+from .quality import ReviewRequired, archive, qualify
 from .word import extract
 
 
@@ -34,7 +34,7 @@ def main():
         "--fixed-dpi",
         type=int,
         choices=(96, 108, 144),
-        help="Fixed PDF raster resolution (default 144)",
+        help="Fixed PDF raster resolution (default: 144, lowered only if the EPUB would be too large)",
     )
     p.add_argument("--language")
     for field in ["title", "author", "publisher", "isbn", "cover"]:
@@ -95,7 +95,7 @@ def main():
                 result = fixed(
                     a.source,
                     a.output,
-                    dpi=a.fixed_dpi or 144,
+                    dpi=a.fixed_dpi,
                     auto=not a.no_repair,
                     **options,
                 )
@@ -117,11 +117,25 @@ def main():
                 p.error(
                     "Native EPUB validation and repair use deterministic checks only"
                 )
-            if any(
-                [a.design, a.language, a.title, a.author, a.publisher, a.isbn, a.cover]
-            ):
-                p.error("Native repair retains existing metadata and design")
-            result = qualify(a.source, a.output, auto=not a.no_repair)
+            details = {
+                k: v
+                for k in ("language", "title", "author", "publisher", "isbn")
+                if (v := getattr(a, k))
+            }
+            if a.cover:
+                p.error("EPUB input keeps its existing cover")
+            if a.design in (None, "preserve"):
+                if details:
+                    p.error("Native repair retains existing metadata and design")
+                result = qualify(a.source, a.output, auto=not a.no_repair)
+            else:
+                from .epub_source import read
+
+                data, opf, _ = archive(a.source)
+                book = read(data, opf)
+                for field, value in details.items():
+                    setattr(book.metadata, field, value)
+                result = convert(book, a.design, a.output, auto=not a.no_repair)
         else:
             if not a.design or not a.language:
                 p.error("Word input requires --design and --language")

@@ -5,7 +5,7 @@ h1,h2,h3,h4,h5,h6,.book-title,.chapter-title,.chapter-number,.section-title,.par
 }
 .book-title { font-weight: bold; margin: 2em 0 .45em; }
 .subtitle { font-size: 1.3em; margin: 0 0 1.6em; }
-.byline { font-size: 1.15em; margin: 1.6em 0 .6em; }
+.author-name { font-size: 1.15em; margin: 1.6em 0 .6em; }
 .publisher { font-size: .95em; margin: 2em 0 0; }
 .copyright { font-size: .85em; text-align: left; line-height: 1.35; margin: 0 0 .6em; }
 .dedication { font-style: italic; margin: 3em 8% 1em; }
@@ -19,7 +19,7 @@ h3 { font-size: 1.2em; margin: 1.25em 0 .5em; }
 h4,h5,h6 { font-size: 1em; margin: 1em 0 .4em; }
 h2,h3,h4,h5,h6,.section-title { text-align: left; }
 p { text-indent: 0; }
-.scene { margin: 1.6em auto; text-align: center; }
+.scene-break { margin: 1.6em auto; text-align: center; }
 .quote { margin: 1.2em 8%; text-indent: 0; font-size: .95em; }
 .caption { margin: .4em 0 1em; font-size: .9em; }
 .note { margin: .8em 0; line-height: 1.35; }

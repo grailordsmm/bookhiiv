@@ -6,6 +6,8 @@ from dataclasses import dataclass
 from statistics import median
 
 from ..model import Run
+from ..reasons import Refusal
+from ..word_chapters import NUMBER
 
 
 @dataclass
@@ -19,6 +21,10 @@ class Word:
     font: str = ""
     confidence: float | None = None
     raised: bool = False
+    href: str | None = None
+    marks: tuple = ()
+    # Printed directly after the previous word, across a line break.
+    glued: bool = False
 
 
 @dataclass
@@ -27,6 +33,11 @@ class Line:
     words: list[Word]
     column: int = 0
     asset: str | None = None
+    # Rows of (word lines, row span, column span) from a ruled table.
+    table: list | None = None
+    index: int = 0
+    running: bool = False
+    isolated: bool = False
 
     @property
     def left(self):
@@ -50,7 +61,13 @@ class Line:
 
     @property
     def text(self):
-        return " ".join(w.text for w in self.words)
+        return "".join(
+            ("" if w.glued or not i else " ") + w.text for i, w in enumerate(self.words)
+        )
+
+    @property
+    def figure(self):
+        return self.asset is not None or self.table is not None
 
     @property
     def ocr(self):
@@ -68,8 +85,9 @@ def native(page, fonts, height, number):
             or "\ufffd" in cell.text
             or "(cid:" in cell.text
         ):
-            raise ValueError(
-                f"Review page {number} encoding or direction. Use fixed layout."
+            raise Refusal(
+                "pdf_complex",
+                f"Review page {number} encoding or direction. Use fixed layout.",
             )
         box = rect.to_bounding_box().to_top_left_origin(page_height=height)
         font = fonts.get(cell.font_key)
@@ -82,6 +100,10 @@ def native(page, fonts, height, number):
             Word(cell.text, box.l, box.t, box.r, box.b, box.height, name.lstrip("/"))
         )
     return words
+
+
+ENDING = re.compile(r"[.!?…:][\"'”’»)\]*]*$")
+MARKER = re.compile(r"(?:\d{1,3}[.)]|[a-zA-Z][.)]|[•●▪■◦○–—*-])")
 
 
 def lines(words, number):
@@ -119,7 +141,10 @@ def lines(words, number):
     for row in rows:
         group = []
         for word in sorted(row, key=lambda w: w.left):
-            if group and word.left - group[-1].right > max(18, 1.7 * word.size):
+            gap = max(18, 1.7 * word.size)
+            if len(group) == 1 and MARKER.fullmatch(group[0].text):
+                gap *= 2
+            if group and word.left - group[-1].right > gap:
                 result.append(Line(number, group))
                 group = []
             group.append(word)
@@ -127,15 +152,16 @@ def lines(words, number):
     return result
 
 
-def reading_order(content, width):
+def reading_order(content, width, rules=()):
     ordered = sorted(content, key=lambda l: (l.top, l.left))
     pairs = []
     for a, b in itertools.pairwise(ordered):
         if min(a.bottom, b.bottom) - max(a.top, b.top) > 0.4 * min(a.size, b.size):
             left, right = sorted((a, b), key=lambda l: l.left)
-            if left.right >= right.left or left.asset or right.asset:
-                raise ValueError(
-                    f"Overlapping elements on page {a.page}. Use fixed layout."
+            if left.right >= right.left or left.figure or right.figure:
+                raise Refusal(
+                    "pdf_complex",
+                    f"Overlapping elements on page {a.page}. Use fixed layout.",
                 )
             pairs.append((left, right))
     if not pairs:
@@ -149,12 +175,21 @@ def reading_order(content, width):
         or x2 < width * 0.32
         or x1 > width * 0.68
     ):
-        raise ValueError(
-            f"Uncertain reading order on page {ordered[0].page}. Use fixed layout."
+        raise Refusal(
+            "pdf_complex",
+            f"Uncertain reading order on page {ordered[0].page}. Use fixed layout.",
         )
     gutter = (x1 + x2) / 2
     top = min(a.top for a, _ in pairs)
     bottom = max(b.bottom for _, b in pairs)
+    if any(
+        rule.left < x1 - 2 and rule.right > x2 + 2 and top < rule.top < bottom
+        for rule in rules
+    ):
+        # Rules between rows mean a table, not two columns of prose.
+        raise Refusal(
+            "pdf_complex", f"Open table on page {ordered[0].page}. Use fixed layout."
+        )
     for line in ordered:
         if line.bottom <= top:
             line.column = 0
@@ -165,14 +200,18 @@ def reading_order(content, width):
         elif line.left >= gutter:
             line.column = 2
         else:
-            raise ValueError(
-                f"Ambiguous column boundary on page {line.page}. Use fixed layout."
+            raise Refusal(
+                "pdf_complex",
+                f"Ambiguous column boundary on page {line.page}. Use fixed layout.",
             )
     return sorted(ordered, key=lambda l: (l.column, l.top, l.left))
 
 
+FOLIO = r"(?:\d{1,4}|[ivxlcdm]+)"
+
+
 def margin_key(line, height):
-    if line.asset or len(line.text) > 90:
+    if line.figure or len(line.text) > 90:
         return None
     edge = (
         "top"
@@ -184,29 +223,38 @@ def margin_key(line, height):
     if not edge:
         return None
     value = line.text.strip().casefold()
-    folio = r"(?:\d+|[ivxlcdm]+)"
+    if not any(c.isalnum() for c in value):
+        return None
     if "|" in value:
         parts = [v.strip() for v in value.split("|")]
-        if len(parts) == 2 and any(re.fullmatch(folio, v) for v in parts):
-            value = "|".join("#folio" if re.fullmatch(folio, v) else v for v in parts)
-    if re.fullmatch(r"(?:page\s*)?" + folio, value):
+        if len(parts) == 2 and any(re.fullmatch(FOLIO, v) for v in parts):
+            value = "|".join("#folio" if re.fullmatch(FOLIO, v) else v for v in parts)
+    if re.fullmatch(
+        rf"[\s\[(–—-]*(?:(?:page|página|seite)\s*)?{FOLIO}(?:\s+of\s+\d+)?[\s\])–—.-]*",
+        value,
+    ):
         value = "#folio"
+    elif not NUMBER.match(value):
+        # A page number set next to the running title, on either side.
+        value = re.sub(r"^\d{1,4}\s+(?=.*[^\W\d_]{2})", "#folio ", value)
+        value = re.sub(r"(?<=[^\W\d_]{2})(.*?)\s+\d{1,4}$", r"\1 #folio", value)
     return edge, value
 
 
 def heading(line, body_size):
-    if len(line.text) > 100 or line.asset:
+    if len(line.text) > 100 or line.figure:
         return False
-    return (not line.ocr and line.size >= body_size * 1.35) or bool(
-        re.fullmatch(
-            r"chapter\s+(?:[0-9]+|[ivxlcdm]+|[a-z]+)(?:\s*[:—-].*)?",
-            line.text,
-            re.IGNORECASE,
-        )
-    )
+    if not line.ocr and line.size >= body_size * 1.35:
+        return True
+    match = NUMBER.match(line.text)
+    return bool(match and re.fullmatch(r"(?:\s*[:—–-].*)?", line.text[match.end() :]))
 
 
 def continuation(a, b, measure=None):
+    if MARKER.fullmatch(b.words[0].text) and (
+        MARKER.fullmatch(a.words[0].text) or ENDING.search(a.text)
+    ):
+        return False
     # In justified print prose a short line with room for the next word is
     # evidence of a paragraph end, even where the leading stays constant.
     if (
@@ -238,28 +286,59 @@ def runs(group):
                 marks.append("bold")
             if re.search("italic|oblique", word.font, re.IGNORECASE):
                 marks.append("italic")
+            marks.extend(m for m in ("underline", "strike") if m in word.marks)
             if word.raised:
                 marks.append("superscript")
             space = (
                 " "
                 if spans
                 and not word.raised
+                and not word.glued
                 and (prev is None or word.left - prev.right > word.size * 0.08)
                 else ""
             )
-            if spans and spans[-1].marks == marks:
+            if spans and spans[-1].marks == marks and spans[-1].href == word.href:
                 spans[-1].text += space + word.text
             else:
-                spans.append(Run(text=space + word.text, marks=marks))
+                if space and word.href:
+                    # Keep the space out of the link that starts here.
+                    if spans[-1].href:
+                        spans.append(Run(text=space))
+                    else:
+                        spans[-1].text += space
+                    space = ""
+                spans.append(Run(text=space + word.text, marks=marks, href=word.href))
             prev = word
     return spans
+
+
+def flows(a, b, edges, indent):
+    """Whether b, atop a new page or column, continues the paragraph that a ends."""
+    if (
+        a.figure
+        or b.figure
+        or a.ocr != b.ocr
+        or abs(a.size - b.size) > 0.6
+        or not any(c.isalnum() for c in a.text)
+        or ENDING.search(a.text)
+    ):
+        return False
+    start = next((c for c in b.text if c.isalnum()), "")
+    if start.islower():
+        return True
+    left, right = edges
+    return bool(start) and a.right - left >= 0.85 * (right - left) and not indent
 
 
 def opening_lines(body, width, height):
     """A centered display heading separated from the first body paragraph."""
     group = []
     for line in body[:5]:
-        if line.asset or line.ocr or abs(line.left + line.right - width) > width * 0.09:
+        if (
+            line.figure
+            or line.ocr
+            or abs(line.left + line.right - width) > width * 0.09
+        ):
             break
         if not group and not height * 0.1 < line.top < height * 0.45:
             break
@@ -267,7 +346,7 @@ def opening_lines(body, width, height):
             break
         if not (
             re.fullmatch(
-                r"(?:part|chapter)\s+(?:\d+|[ivxlcdm]+)|introduction|prologue|epilogue",
+                rf"part\s+(?:\d+|[ivxlcdm]+)|{NUMBER.pattern}|introduction|prologue|epilogue",
                 line.text,
                 re.IGNORECASE,
             )

@@ -6,7 +6,7 @@ Inspect style consistency, heading levels, font changes, indentation, whitespace
 
 | API mode | Behavior |
 |---|---|
-| apply_template | Use the selected template for document design while retaining semantic structure and inline emphasis. Smart Format suggests one eligible template with a reason. |
+| apply_template | Use the selected template for document design while retaining semantic structure and inline emphasis. Smart Format suggests one eligible template with a reason. Also open to [EPUB input](CONVERSION-PIPELINES.md#restyled-epub) that can be read in full. |
 | preserve_formatting | Resolve source styles into semantic classes and reader-compatible CSS. Preserve native EPUB styles on the native path. |
 | preserve_layout | Use verified page geometry or keep an existing fixed-layout package. Explain limited reflow and reader controls. |
 
@@ -27,7 +27,9 @@ Apply approved substitutions on the presentation copy before rebuilding navigati
 
 Use the manuscript's most common font size weighted by text length, paragraph spacing, blank lines and alignment to interpret short lines. Treat manual breaks, inherited or direct page-break-before settings and new-page sections as boundaries. Coalesce adjacent breaks. Count saved layout wraps separately. Continuous sections and ordinary overflow do not start new chapters. Read section numbering changes as review evidence. Never calculate physical pages through a printer.
 
-Keep recognized standalone title, copyright, dedication and epigraph pages in separate reading-order entries. Apply a preset to the detected roles. Preserve formatting keeps explicit breaks as CSS page breaks inside the original structure. Exclude separate print headers and footers with a warning. Stop for unsupported complex DOCX margins.
+Keep recognized standalone title, copyright, dedication and epigraph pages in separate reading-order entries. Apply a preset to the detected roles. Preserve formatting keeps explicit breaks as CSS page breaks inside the original structure. Exclude separate print headers and footers with a warning. Leave out unsupported DOCX margins with the same warning.
+
+Authors can correct chapter starts for every reflowable mode. [apply_outline](../backend/chapters.py) moves section and contents entries on a copy. Text, order and styling stay unchanged.
 
 Run [Word structure detection](../backend/word_structure.py) locally on a copy for analysis and for each Word preset conversion. Preserve formatting skips this pass. Respect explicit styles, nested headings, links, lists, tables, images, notes and verse. Never add missing sections or change manuscript text. Compare ordered block IDs and runs against the untouched source before packaging.
 
@@ -45,7 +47,7 @@ Use metadata, adjacent title and author lines, legal notices, dedication phrases
 
 Look for a repeated isolated title before the complete title page, matched number and title pairs, shorter emphasized lines, verse line breaks, inset quotations and adjacent rows. Use native notes, lists and tables when available. A typed approximation receives presentation styling only. Preserve all runs. Recognize cached or typed contents entries and exclude them from generated chapter navigation. Leave printed page numbers intact and warn on imported cached fields.
 
-Each preset supplies a CSS rule for every category in [Classic](../backend/templates/classic/word.css), [Modern](../backend/templates/modern/word.css) and [Elegant](../backend/templates/elegant/word.css).
+Class names follow the element names, such as book-title, author-name, contents-title and scene-break. Each preset supplies a CSS rule for every category in [Classic](../backend/templates/classic/word.css), [Modern](../backend/templates/modern/word.css) and [Elegant](../backend/templates/elegant/word.css).
 
 For DOC and DOCX, apply shared element rules in backend/templates/word.css followed by the chosen preset's word.css. Keep Preserve and PDF independent of these rules. Values below use em relative to the element's font size, with body size 1em. Font names are preferences with generic fallbacks. Reading systems can override typography.
 
@@ -63,7 +65,7 @@ Use flush opening paragraphs after headings and scene breaks. Keep original scen
 
 Use relative units in reflow. Keep heading ranks, emphasis, links, superscripts, footnote returns, table structure, image-caption associations, scene breaks and intentional poetry whitespace. Suppress automatic prose indentation in verse. Never apply drop caps where they split a word in the reading order. Use approved fallback families if a font is unavailable or embedding rights are unclear. Report substitutions.
 
-Map intentional paragraph spacing, alignment, indentation and line height separately from inline styles. Remove print furniture only after confirming it is outside the manuscript flow. Flag uncertain cases. Page numbers, exact line wraps and absolute positioning cannot be promised in reflow. Changing templates must regenerate from the same baseline without stacking CSS or rerunning analysis.
+Map intentional paragraph spacing, alignment, indentation and line height separately from inline styles. Preserve left and right insets, text color, all caps and fixed line spacing. Use left alignment instead of justification on narrow screens. Remove print furniture only after confirming it is outside the manuscript flow. Flag uncertain cases. Page numbers, exact line wraps and absolute positioning cannot be promised in reflow. Changing templates must regenerate from the same baseline without stacking CSS or rerunning analysis.
 
 ## Print PDF openings
 
@@ -84,3 +86,19 @@ Inspect native PDF font resources with FontTools. Select by family, weight and s
 Accept editable or installable embedding flags (8 or 0). Keep the original permission bits. For TrueType, omit mappings to empty outlines. For supported name-keyed Type 1C subsets, retain the original CFF program inside an OpenType wrapper with inferred metrics and a Unicode map. CID-only CFF reconstruction and recovery of missing kerning or shaping tables remain unsupported. A passing flag check cannot establish the publisher's full rights.
 
 Write only accepted faces into the Preserve EPUB, with local CSS font rules and manifest entries. Verify the font inventory and bytes when reopening the package. Report each decision in fontFaces and retain fontFallbacks for families with unavailable faces. The sandboxed web preview uses local fallback fonts. Inspect the EPUB in a reading system with publisher fonts enabled.
+
+## Generated files
+
+The [markup plan](../backend/markup.py) names everything once. The writer and the checker both use it.
+
+| Part | Rule |
+|---|---|
+| Section files | Name each after its content: title-page, dedication, chapter-1, epilogue. Use the printed chapter number when most chapters have one and none repeats, otherwise count. An unnumbered chapter beside numbered ones becomes section. |
+| Other files | style.css, images/cover.png, images/image-1.png and fonts/name.otf. Fixed layout uses page-1.xhtml and images/page-1.png. |
+| IDs | Write one only where a link or caption points, as note-1, noteref-1, heading-1, target-1 or caption-1. A link to the start of a section names the file alone. |
+| Classes | Write a class only when the stylesheet has a rule for it. The return arrow keeps its class for readers and tests. Word Preserve classes come from the source style name, with -v2 and so on for variants. |
+| Text | Join neighboring runs that look the same. Move formatting shared by a whole Word paragraph onto the paragraph. Keep spaces at the edge of bold or italic text outside its tags. Do not bold a Word heading twice. |
+| Layout | Start with an XML declaration and, in XHTML, a DOCTYPE. Indent containers. Never add whitespace inside paragraphs, headings or other text, because it would show. |
+| Stylesheet | [Remove rules](../backend/stylesheet.py) for classes the book lacks, join repeated selectors only when no rule between them could decide the same property, and print one declaration per line. |
+
+Each change must leave the words, marks and appearance as they were. The one intended difference is that Word headings made bold in the source no longer use the heaviest face of the font.

@@ -63,7 +63,7 @@ def main():
             assert [item.title for item in parsed.toc] == [n.label for n in book.toc]
             assert len(parsed.spine) == 2
             with ZipFile(dest) as z:
-                for file in ("book.css", "c1.xhtml", "c2.xhtml", "nav.xhtml"):
+                for file in ("style.css", "chapter-1.xhtml", "chapter-2.xhtml", "nav.xhtml"):
                     (folder / file).write_bytes(z.read("EPUB/" + file))
             page.goto((folder / "nav.xhtml").as_uri())
             page.locator("a").first.click()
